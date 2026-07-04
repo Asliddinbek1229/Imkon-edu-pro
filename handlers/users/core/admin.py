@@ -937,12 +937,38 @@ async def admin_panel(message: types.Message):
     await render_admin_menu(message)
 
 
+def _payment_channel(row: dict | None) -> str:
+    """purchases yoki installment_payments qatoridan to'lov kanalini aniqlaydi —
+    CLICK va Qo'lda to'lash hisobotlarda bir xil aniqlikda ko'rinishi uchun."""
+    if not row:
+        return "—"
+    if row.get("click_order_id"):
+        return "CLICK"
+    if row.get("card_number_used") or row.get("receipt_file_id"):
+        return "Qo'lda to'lash"
+    return "—"
+
+
 async def _build_purchase_report(purchase_id: int) -> str | None:
     from utils.misc.api.course_payment import check_order_status
 
     purchase = await db.select_purchase_by_id(purchase_id)
     if not purchase:
         return None
+
+    is_inst = purchase.get("is_installment", False)
+    plan = None
+    payments = None
+    if is_inst:
+        plan = await db.get_installment_plan_by_purchase(purchase_id)
+        if plan:
+            payments = await db.get_installment_payments(plan["id"])
+    first_payment = next((p for p in payments if p["payment_number"] == 1), None) if payments else None
+
+    # Muddatli to'lovda kanal (CLICK/Qo'lda) 1-qismga tegishli — chunki kursga
+    # kirish huquqi aynan shu qism tasdiqlanganda ochiladi (purchases jadvalidagi
+    # click_order_id/card_number_used ustunlari installment uchun ishlatilmaydi).
+    channel = _payment_channel(first_payment) if is_inst else _payment_channel(purchase)
 
     lines = [f"🧾 <b>XARID #{purchase['id']} — TO'LIQ HISOBOT</b>\n"]
     lines.append(f"📚 Kurs: <b>{html.quote(purchase['course_name'])}</b>")
@@ -957,8 +983,7 @@ async def _build_purchase_report(purchase_id: int) -> str | None:
     if purchase.get("coupon_code"):
         lines.append(f"🎟 Kupon: <code>{html.quote(purchase['coupon_code'])}</code>")
 
-    is_inst = purchase.get("is_installment", False)
-    pay_type = "Muddatli to'lov" if is_inst else ("CLICK" if purchase.get("click_order_id") else "Chek")
+    pay_type = f"Muddatli to'lov ({channel})" if is_inst else channel
     lines.append(f"📊 To'lov turi: <b>{pay_type}</b>")
     lines.append(f"📋 Holat: <b>{purchase['status']}</b>")
     lines.append(f"📅 Yaratilgan: {purchase['created_at'].strftime('%d.%m.%Y %H:%M') if purchase.get('created_at') else '—'}")
@@ -970,11 +995,12 @@ async def _build_purchase_report(purchase_id: int) -> str | None:
     lines.append(f"🔗 Username: {'@' + html.quote(un) if un else '—'}")
     lines.append(f"🆔 TG ID: <code>{purchase['telegram_id']}</code>")
 
-    if purchase.get("click_order_id"):
-        lines.append(f"\n━━━━━━━━━━━━━━")
-        lines.append(f"🔗 CLICK buyurtma ID: <code>{purchase['click_order_id']}</code>")
+    click_order_id = (first_payment or {}).get("click_order_id") if is_inst else purchase.get("click_order_id")
+    if click_order_id:
+        lines.append("\n━━━━━━━━━━━━━━")
+        lines.append(f"🔗 CLICK buyurtma ID: <code>{click_order_id}</code>")
         try:
-            order = await check_order_status(purchase["click_order_id"])
+            order = await check_order_status(click_order_id)
             if order:
                 click_status = "✅ To'langan" if order.get("paid") else "⏳ Kutilmoqda"
                 lines.append(f"📊 CLICK holati: <b>{click_status}</b>")
@@ -985,18 +1011,36 @@ async def _build_purchase_report(purchase_id: int) -> str | None:
         except Exception:
             lines.append("📊 CLICK holati: <i>API'ga ulanib bo'lmadi</i>")
 
-    if is_inst:
-        plan = await db.get_installment_plan_by_purchase(purchase_id)
-        if plan:
-            payments = await db.get_installment_payments(plan["id"])
-            paid_count = sum(1 for p in payments if p["status"] == "paid")
-            lines.append(f"\n━━━━━━━━━━━━━━")
-            lines.append(f"📅 Muddatli to'lov: <b>{paid_count}/{plan['installments_count']}</b>")
-            lines.append(f"💰 Jami summa: <b>{format_price(plan['total_amount'])}</b>")
-            for p in payments:
-                status_icon = "✅" if p["status"] == "paid" else ("💳 CLICK" if p.get("click_order_id") else "⏳")
-                due = p["due_date"].strftime("%d.%m.%Y") if p.get("due_date") else "—"
-                lines.append(f"  {status_icon} {p['payment_number']}-qism: {format_price(p['amount'])} | {due}")
+    # CLICK uchun yuqoridagi blok qanday to'liq ma'lumot bersa, Qo'lda to'lash
+    # uchun ham xuddi shunday alohida blok — karta va chek holati.
+    card_used = (first_payment or {}).get("card_number_used") if is_inst else purchase.get("card_number_used")
+    receipt_id = (first_payment or {}).get("receipt_file_id") if is_inst else purchase.get("receipt_file_id")
+    if card_used or receipt_id:
+        admin_note = (first_payment or {}).get("admin_note") if is_inst else purchase.get("admin_note")
+        lines.append("\n━━━━━━━━━━━━━━")
+        lines.append("💳 <b>Qo'lda to'lash ma'lumotlari</b>")
+        lines.append(f"💳 Ishlatilgan karta: <code>{html.quote(card_used) if card_used else '—'}</code>")
+        lines.append(f"📎 Chek: {'✅ Yuborilgan' if receipt_id else '❌ Yo' + chr(39) + 'q'}")
+        if admin_note:
+            lines.append(f"📝 Admin izohi: {html.quote(admin_note)}")
+
+    if is_inst and plan and payments:
+        paid_count = sum(1 for p in payments if p["status"] == "paid")
+        lines.append("\n━━━━━━━━━━━━━━")
+        lines.append(f"📅 Muddatli to'lov: <b>{paid_count}/{plan['installments_count']}</b>")
+        lines.append(f"💰 Jami summa: <b>{format_price(plan['total_amount'])}</b>")
+        for p in payments:
+            if p["status"] == "paid":
+                p_channel = _payment_channel(p)
+                status_icon = f"✅ ({p_channel})" if p_channel != "—" else "✅"
+            elif p.get("click_order_id"):
+                status_icon = "💳 CLICK (kutilmoqda)"
+            elif p.get("receipt_file_id"):
+                status_icon = "📎 Chek yuborilgan (tekshirilmoqda)"
+            else:
+                status_icon = "⏳"
+            due = p["due_date"].strftime("%d.%m.%Y") if p.get("due_date") else "—"
+            lines.append(f"  {status_icon} {p['payment_number']}-qism: {format_price(p['amount'])} | {due}")
 
     return "\n".join(lines)
 
@@ -2336,6 +2380,8 @@ BUYER_HEADINGS = [
     # Umumiy
     "To'lov turi", "Holat", "Tasdiq. sana", "Buyurtma sanasi",
     "Karta raqami", "Admin izohi", "Invite link", "CLICK order ID", "Chek bormi",
+    # Oxirida qo'shilgan — mavjud _COL_* indekslarini (summary uchun) buzmaslik uchun
+    "To'lov kanali",
 ]
 
 # BUYER_HEADINGS kolumn indekslari (summary uchun)
@@ -2397,6 +2443,27 @@ def _buyer_row(r: dict) -> tuple:
     coupon_name    = r.get("coupon_name") or "—"
     coupon_percent = r.get("coupon_percent") or 0
 
+    # Muddatli to'lovda kanal (CLICK/Qo'lda) 1-qismga tegishli — purchases
+    # jadvalidagi click_order_id/card_number_used installment uchun bo'sh bo'ladi,
+    # haqiqiy ma'lumot installment_payments'dagi 1-qismda saqlanadi.
+    if is_installment and plan_id:
+        channel_click_order_id = r.get("first_installment_click_order_id")
+        channel_card_used = r.get("first_installment_card_number")
+        channel_has_receipt = bool(r.get("first_installment_receipt_file_id"))
+    else:
+        channel_click_order_id = r.get("click_order_id")
+        channel_card_used = r.get("card_number_used")
+        channel_has_receipt = r.get("has_receipt") == "Ha"
+
+    if is_free:
+        payment_channel = "Bepul"
+    elif channel_click_order_id:
+        payment_channel = "CLICK"
+    elif channel_card_used or channel_has_receipt:
+        payment_channel = "Qo'lda to'lash"
+    else:
+        payment_channel = "—"
+
     return (
         # Foydalanuvchi
         r.get("full_name") or "—",
@@ -2433,6 +2500,7 @@ def _buyer_row(r: dict) -> tuple:
         r.get("invite_link") or "—",
         r.get("click_order_id") or "—",
         r.get("has_receipt", "Yo'q"),
+        payment_channel,
     )
 
 

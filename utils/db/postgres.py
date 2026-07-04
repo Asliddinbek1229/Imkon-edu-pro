@@ -1051,7 +1051,22 @@ class Database:
                 SELECT MIN(ip.due_date)
                 FROM installment_payments ip
                 WHERE ip.plan_id = ipl.id AND ip.status = 'pending'
-            ) AS next_due_date
+            ) AS next_due_date,
+            (
+                SELECT ip.click_order_id
+                FROM installment_payments ip
+                WHERE ip.plan_id = ipl.id AND ip.payment_number = 1
+            ) AS first_installment_click_order_id,
+            (
+                SELECT ip.card_number_used
+                FROM installment_payments ip
+                WHERE ip.plan_id = ipl.id AND ip.payment_number = 1
+            ) AS first_installment_card_number,
+            (
+                SELECT ip.receipt_file_id
+                FROM installment_payments ip
+                WHERE ip.plan_id = ipl.id AND ip.payment_number = 1
+            ) AS first_installment_receipt_file_id
         FROM purchases p
         JOIN users u ON u.id = p.user_id
         JOIN courses c ON c.id = p.course_id
@@ -1098,7 +1113,22 @@ class Database:
                 SELECT MIN(ip.due_date)
                 FROM installment_payments ip
                 WHERE ip.plan_id = ipl.id AND ip.status = 'pending'
-            ) AS next_due_date
+            ) AS next_due_date,
+            (
+                SELECT ip.click_order_id
+                FROM installment_payments ip
+                WHERE ip.plan_id = ipl.id AND ip.payment_number = 1
+            ) AS first_installment_click_order_id,
+            (
+                SELECT ip.card_number_used
+                FROM installment_payments ip
+                WHERE ip.plan_id = ipl.id AND ip.payment_number = 1
+            ) AS first_installment_card_number,
+            (
+                SELECT ip.receipt_file_id
+                FROM installment_payments ip
+                WHERE ip.plan_id = ipl.id AND ip.payment_number = 1
+            ) AS first_installment_receipt_file_id
         FROM purchases p
         JOIN users u ON u.id = p.user_id
         JOIN courses c ON c.id = p.course_id
