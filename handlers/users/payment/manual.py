@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 
 from aiogram import F, Router, html, types
 from aiogram.enums import ButtonStyle
 from aiogram.exceptions import TelegramBadRequest
+from aiogram.filters import Command
 from aiogram.filters.callback_data import CallbackData
 from aiogram.fsm.context import FSMContext
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -329,6 +331,27 @@ def _review_keyboard(kind: str, target_id: int, telegram_id: int) -> InlineKeybo
     )
 
 
+async def _send_to_one(chat_id: int, text: str, markup: InlineKeyboardMarkup, receipt_file_id: str, receipt_kind: str) -> bool:
+    """Bitta manzilga chekni yuborishga 2 marta urinadi (tarmoq/vaqtinchalik xatolarga
+    chidamli bo'lishi uchun) va MUVAFFAQIYATSIZ bo'lsa haqiqiy sababni log qiladi —
+    aks holda nima uchun chek yetib bormaganini keyinchalik aniqlash imkonsiz bo'lardi."""
+    for attempt in range(1, 3):
+        try:
+            if receipt_kind == "photo":
+                await bot.send_photo(chat_id=chat_id, photo=receipt_file_id, caption=text, reply_markup=markup)
+            else:
+                await bot.send_document(chat_id=chat_id, document=receipt_file_id, caption=text, reply_markup=markup)
+            return True
+        except Exception as exc:
+            logger.warning(
+                "Qo'lda to'lov chekini yuborishda xatolik | chat_id=%s | urinish=%s/2 | xato=%s",
+                chat_id, attempt, exc,
+            )
+            if attempt < 2:
+                await asyncio.sleep(1)
+    return False
+
+
 async def _send_review(text: str, markup: InlineKeyboardMarkup, receipt_file_id: str, receipt_kind: str, log_ref: str) -> int:
     settings = await db.get_payment_settings()
     group_id = settings["payment_approval_group_id"]
@@ -337,28 +360,22 @@ async def _send_review(text: str, markup: InlineKeyboardMarkup, receipt_file_id:
     sent_count = 0
 
     for chat_id in [*targets, *fallback_targets]:
-        try:
-            if receipt_kind == "photo":
-                await bot.send_photo(chat_id=chat_id, photo=receipt_file_id, caption=text, reply_markup=markup)
-            else:
-                await bot.send_document(chat_id=chat_id, document=receipt_file_id, caption=text, reply_markup=markup)
+        ok = await _send_to_one(chat_id, text, markup, receipt_file_id, receipt_kind)
+        if ok:
             sent_count += 1
-        except Exception:
-            logger.warning("Qo'lda to'lov cheki yuborilmadi | chat_id=%s | %s", chat_id, log_ref)
-            if targets:
-                for admin_id in ADMINS:
-                    try:
-                        if receipt_kind == "photo":
-                            await bot.send_photo(
-                                chat_id=admin_id, photo=receipt_file_id, caption=text, reply_markup=markup,
-                            )
-                        else:
-                            await bot.send_document(
-                                chat_id=admin_id, document=receipt_file_id, caption=text, reply_markup=markup,
-                            )
-                        sent_count += 1
-                    except Exception:
-                        pass
+        elif targets:
+            # Asosiy manzil (tasdiqlash guruhi) butunlay ishlamadi — adminlarga
+            # shaxsiy xabar sifatida ham yuborishga urinamiz, chek yo'qolib ketmasin.
+            for admin_id in ADMINS:
+                if await _send_to_one(admin_id, text, markup, receipt_file_id, receipt_kind):
+                    sent_count += 1
+
+    if not sent_count:
+        logger.error(
+            "Qo'lda to'lov cheki HECH KIMGA YUBORILMADI — QO'LDA TEKSHIRISH KERAK | %s | "
+            "guruh_id=%s | adminlar=%s",
+            log_ref, group_id or "sozlanmagan", ADMINS,
+        )
 
     return sent_count
 
@@ -587,3 +604,46 @@ async def reject_manual_payment(call: types.CallbackQuery, callback_data: Manual
         call,
         _review_text_purchase(updated) + f"\n\n❌ <b>RAD ETILDI</b>\nAdmin: {html.quote(admin_name)}",
     )
+
+
+@manual_router.message(Command("cheklar"), IsBotAdminFilter(ADMINS))
+async def list_pending_manual_receipts(message: types.Message):
+    """Xavfsizlik to'ri: guruhga/adminlarga push-xabar yuborish muvaffaqiyatsiz
+    bo'lgan taqdirda ham, admin shu komanda orqali kutilayotgan BARCHA qo'lda
+    to'lov cheklarini topib, to'g'ridan-to'g'ri shu yerdan tasdiqlashi/rad etishi
+    mumkin — hech qanday chek "yo'qolib" ketmasligi kerak."""
+    purchases = await db.get_pending_manual_purchases()
+    installments = await db.get_pending_manual_installments()
+
+    if not purchases and not installments:
+        await message.answer("✅ Hozircha tasdiqlanishi kerak bo'lgan qo'lda to'lov cheki yo'q.")
+        return
+
+    await message.answer(
+        f"📋 Jami <b>{len(purchases) + len(installments)}</b> ta kutilayotgan chek topildi. "
+        "Har biri alohida xabar sifatida yuboriladi:"
+    )
+
+    for purchase in purchases:
+        text = _review_text_purchase(purchase)
+        markup = _review_keyboard("purchase", purchase["id"], purchase["telegram_id"])
+        try:
+            await bot.send_photo(
+                chat_id=message.chat.id, photo=purchase["receipt_file_id"], caption=text, reply_markup=markup,
+            )
+        except Exception:
+            await bot.send_document(
+                chat_id=message.chat.id, document=purchase["receipt_file_id"], caption=text, reply_markup=markup,
+            )
+
+    for detail in installments:
+        text = _review_text_installment(detail)
+        markup = _review_keyboard("installment", detail["id"], detail["telegram_id"])
+        try:
+            await bot.send_photo(
+                chat_id=message.chat.id, photo=detail["receipt_file_id"], caption=text, reply_markup=markup,
+            )
+        except Exception:
+            await bot.send_document(
+                chat_id=message.chat.id, document=detail["receipt_file_id"], caption=text, reply_markup=markup,
+            )

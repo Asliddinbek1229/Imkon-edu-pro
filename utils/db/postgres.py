@@ -1748,6 +1748,47 @@ class Database:
             return None
         return await self.get_installment_payment_detail(updated_id)
 
+    async def get_pending_manual_purchases(self) -> list:
+        """Chek yuborilgan, lekin hali tasdiqlanmagan to'liq to'lov (Qo'lda) xaridlari —
+        push-xabar yuborish muvaffaqiyatsiz bo'lgan taqdirda ham admin buni topib
+        ko'ra olishi uchun xavfsizlik to'ri sifatida ishlatiladi."""
+        sql = """
+        SELECT
+            p.*,
+            c.name AS course_name,
+            c.telegram_link AS course_telegram_link,
+            u.telegram_id, u.username, u.full_name, u.first_name, u.phone
+        FROM purchases p
+        JOIN courses c ON c.id = p.course_id
+        JOIN users u ON u.id = p.user_id
+        WHERE p.status = 'pending' AND p.is_installment = FALSE AND p.receipt_file_id IS NOT NULL
+        ORDER BY p.updated_at DESC;
+        """
+        return await self.execute(sql, fetch=True)
+
+    async def get_pending_manual_installments(self) -> list:
+        """Chek yuborilgan, lekin hali tasdiqlanmagan bo'lib to'lash (1-qism) cheklari."""
+        sql = """
+        SELECT
+            ip.*,
+            ipl.installments_count, ipl.paid_count, ipl.total_amount AS plan_total,
+            ipl.purchase_id,
+            p.amount AS purchase_amount, p.course_id, p.coupon_discount, p.original_amount,
+            p.is_installment,
+            c.name AS course_name, c.telegram_link AS course_telegram_link,
+            u.full_name, u.first_name, u.username, u.telegram_id, u.phone,
+            (SELECT COALESCE(SUM(amount), 0) FROM installment_payments
+             WHERE plan_id = ip.plan_id AND status = 'paid') AS paid_sum
+        FROM installment_payments ip
+        JOIN installment_plans ipl ON ipl.id = ip.plan_id
+        JOIN purchases p ON p.id = ipl.purchase_id
+        JOIN courses c ON c.id = p.course_id
+        JOIN users u ON u.id = p.user_id
+        WHERE ip.status = 'pending' AND ip.receipt_file_id IS NOT NULL
+        ORDER BY ip.id DESC;
+        """
+        return await self.execute(sql, fetch=True)
+
     async def get_upcoming_due_installments(self) -> list:
         sql = """
         SELECT
