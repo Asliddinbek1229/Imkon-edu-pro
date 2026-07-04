@@ -579,22 +579,27 @@ def _plan_keyboard(course, discounted_price: int, coupon_id: int, page: int) -> 
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _method_keyboard(course_id: int, coupon_id: int, page: int, count: int) -> InlineKeyboardMarkup:
+def _method_keyboard(
+    course_id: int, coupon_id: int, page: int, count: int, manual_enabled: bool = True,
+) -> InlineKeyboardMarkup:
     """2-ekran: reja tanlangandan keyin to'lov KANALINI tanlash (CLICK / Qo'lda).
     CLICK tugmasi mavjud `pay_full`/`pay_inst2`/`pay_inst3` action'larini ishlatadi —
-    shu orqali eski, o'zgarmagan handlerlar (buy_pay_full/buy_pay_installment) chaqiriladi."""
+    shu orqali eski, o'zgarmagan handlerlar (buy_pay_full/buy_pay_installment) chaqiriladi.
+    `manual_enabled` — admin panel → To'lov sozlamalaridagi yoqish/o'chirish tugmasi."""
     click_action = "pay_full" if count == 0 else f"pay_inst{count}"
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="💳 CLICK orqali to'lash",
-                    callback_data=BuyFlowCallback(
-                        action=click_action, course_id=course_id, coupon_id=coupon_id, page=page
-                    ).pack(),
-                    style=ButtonStyle.SUCCESS,
-                )
-            ],
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text="💳 CLICK orqali to'lash",
+                callback_data=BuyFlowCallback(
+                    action=click_action, course_id=course_id, coupon_id=coupon_id, page=page
+                ).pack(),
+                style=ButtonStyle.SUCCESS,
+            )
+        ]
+    ]
+    if manual_enabled:
+        rows.append(
             [
                 InlineKeyboardButton(
                     text=MANUAL_METHOD.label,
@@ -604,16 +609,18 @@ def _method_keyboard(course_id: int, coupon_id: int, page: int, count: int) -> I
                     ).pack(),
                     style=MANUAL_METHOD.style,
                 )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="❌ Bekor qilish",
-                    callback_data=BuyFlowCallback(action="cancel", course_id=course_id, page=page).pack(),
-                    style=ButtonStyle.DANGER,
-                )
-            ],
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="❌ Bekor qilish",
+                callback_data=BuyFlowCallback(action="cancel", course_id=course_id, page=page).pack(),
+                style=ButtonStyle.DANGER,
+            )
         ]
     )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def _send_or_edit(call: types.CallbackQuery, text: str, markup=None) -> types.Message:
@@ -674,8 +681,10 @@ async def buy_choose_method(call: types.CallbackQuery, callback_data: BuyFlowCal
         f"{plan_line}\n\n"
         "Qaysi usul orqali to'lashni xohlaysiz?"
     )
+    manual_enabled = await db.is_manual_payment_enabled()
     markup = _method_keyboard(
-        course_id=callback_data.course_id, coupon_id=callback_data.coupon_id, page=callback_data.page, count=count,
+        course_id=callback_data.course_id, coupon_id=callback_data.coupon_id, page=callback_data.page,
+        count=count, manual_enabled=manual_enabled,
     )
     msg_id = data.get("buy_status_msg_id", call.message.message_id)
     await bot.edit_message_text(chat_id=call.message.chat.id, message_id=msg_id, text=text, reply_markup=markup)
@@ -1145,6 +1154,10 @@ async def buy_pay_manual(call: types.CallbackQuery, callback_data: BuyFlowCallba
     )
 
     await call.answer()
+    if not await db.is_manual_payment_enabled():
+        await call.answer("Qo'lda to'lash hozircha o'chirilgan. CLICK orqali to'lang.", show_alert=True)
+        return
+
     data = await state.get_data()
     course = await db.select_course(callback_data.course_id)
     if not course:

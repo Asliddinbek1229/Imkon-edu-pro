@@ -78,6 +78,11 @@ class AdminSettingEditCallback(CallbackData, prefix="adsete"):
     key: str
 
 
+class AdminSettingsCategoryCallback(CallbackData, prefix="adsetcat"):
+    action: str  # view | toggle_payment
+    category: str = ""
+
+
 class AdminBroadcastCallback(CallbackData, prefix="adbr"):
     action: str  # menu | cancel
     page: int = 1
@@ -306,17 +311,53 @@ _SETTINGS_HINTS = {
     ),
 }
 
+# Sozlamalar kategoriyalarga bo'lingan — har biri alohida ekranda, joriy qiymatlar bilan
+# ko'rsatiladi. Kategoriya tartibi shu yerda belgilanadi.
+SETTINGS_CATEGORIES: dict[str, dict] = {
+    "content": {
+        "label": "📢 Kontent",
+        "description": "Foydalanuvchilarga ko'rsatiladigan matnlar.",
+        "keys": ["faq", "contact"],
+    },
+    "group": {
+        "label": "💬 Guruh va Admin",
+        "description": "Support guruhi va admin bog'lanish ma'lumotlari.",
+        "keys": ["support_group_id", "admin_username"],
+    },
+    "payment": {
+        "label": "💳 To'lov sozlamalari",
+        "description": "Qo'lda to'lash uchun karta va tasdiqlash guruhi.",
+        "keys": ["payment_card_number", "payment_card_owner", "payment_bank_name", "payment_approval_group_id"],
+    },
+}
 
-def admin_settings_keyboard() -> InlineKeyboardMarkup:
+_KEY_TO_CATEGORY: dict[str, str] = {
+    key: cat_key for cat_key, cat in SETTINGS_CATEGORIES.items() for key in cat["keys"]
+}
+
+
+def _setting_value_preview(key: str, row) -> str:
+    if not row or (not row.get("text") and not row.get("photo_file_id")):
+        return "<i>— kiritilmagan —</i>"
+    if key in TEXT_ONLY_SETTINGS:
+        return f"<code>{html.quote(row['text'])}</code>"
+    if row.get("photo_file_id"):
+        return "✅ Kiritilgan <i>(rasm + izoh)</i>"
+    text = row.get("text") or ""
+    preview = text if len(text) <= 60 else text[:57] + "..."
+    return f"✅ Kiritilgan: <i>{html.quote(preview)}</i>"
+
+
+def admin_settings_categories_keyboard() -> InlineKeyboardMarkup:
     rows = [
         [
             InlineKeyboardButton(
-                text=f"✏️ {label}",
-                callback_data=AdminSettingEditCallback(key=key).pack(),
+                text=category["label"],
+                callback_data=AdminSettingsCategoryCallback(action="view", category=cat_key).pack(),
                 style=ButtonStyle.PRIMARY,
             )
         ]
-        for key, label in SETTINGS_KEYS.items()
+        for cat_key, category in SETTINGS_CATEGORIES.items()
     ]
     rows.append(
         [
@@ -328,6 +369,55 @@ def admin_settings_keyboard() -> InlineKeyboardMarkup:
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _settings_category_view(category_key: str) -> tuple[str, InlineKeyboardMarkup]:
+    category = SETTINGS_CATEGORIES[category_key]
+    lines = [f"<b>{category['label'].upper()}</b>", category["description"], ""]
+    rows: list[list[InlineKeyboardButton]] = []
+
+    if category_key == "payment":
+        enabled = await db.is_manual_payment_enabled()
+        status_label = "✅ Yoqilgan" if enabled else "❌ O'chirilgan"
+        lines.append(f"🔌 Qo'lda to'lash holati: <b>{status_label}</b>")
+        lines.append("")
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="❌ O'chirish" if enabled else "✅ Yoqish",
+                    callback_data=AdminSettingsCategoryCallback(
+                        action="toggle_payment", category=category_key
+                    ).pack(),
+                    style=ButtonStyle.DANGER if enabled else ButtonStyle.SUCCESS,
+                )
+            ]
+        )
+
+    for key in category["keys"]:
+        row = await db.get_setting(key)
+        label = SETTINGS_KEYS[key]
+        lines.append(f"{label}\n{_setting_value_preview(key, row)}")
+        lines.append("")
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"✏️ {label}",
+                    callback_data=AdminSettingEditCallback(key=key).pack(),
+                    style=ButtonStyle.PRIMARY,
+                )
+            ]
+        )
+
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="↩️ Sozlamalar",
+                callback_data=AdminMenuCallback(section="settings").pack(),
+                style=ButtonStyle.PRIMARY,
+            )
+        ]
+    )
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 _DASHBOARD_SECTIONS = [
@@ -971,16 +1061,32 @@ async def admin_courses_callback(call: types.CallbackQuery):
 @router.callback_query(AdminMenuCallback.filter(F.section == "settings"), IsBotAdminFilter(ADMINS))
 async def admin_settings_callback(call: types.CallbackQuery):
     await call.answer()
-    text = (
-        "⚙️ <b>SOZLAMALAR</b>\n\n"
-        "Foydalanuvchilarga ko'rsatiladigan matnlarni tahrirlang.\n"
-        "Rasm + izoh yoki faqat matn yuboring."
-    )
+    text = "⚙️ <b>SOZLAMALAR</b>\n\nKerakli bo'limni tanlang:"
+    markup = admin_settings_categories_keyboard()
     if call.message.photo:
         await call.message.delete()
-        await call.message.answer(text, reply_markup=admin_settings_keyboard())
+        await call.message.answer(text, reply_markup=markup)
         return
-    await call.message.edit_text(text, reply_markup=admin_settings_keyboard())
+    await call.message.edit_text(text, reply_markup=markup)
+
+
+@router.callback_query(AdminSettingsCategoryCallback.filter(F.action == "view"), IsBotAdminFilter(ADMINS))
+async def admin_settings_category_view(call: types.CallbackQuery, callback_data: AdminSettingsCategoryCallback):
+    await call.answer()
+    text, markup = await _settings_category_view(callback_data.category)
+    if call.message.photo:
+        await call.message.delete()
+        await call.message.answer(text, reply_markup=markup)
+        return
+    await call.message.edit_text(text, reply_markup=markup)
+
+
+@router.callback_query(AdminSettingsCategoryCallback.filter(F.action == "toggle_payment"), IsBotAdminFilter(ADMINS))
+async def admin_settings_toggle_payment(call: types.CallbackQuery, callback_data: AdminSettingsCategoryCallback):
+    enabled = await db.toggle_manual_payment_enabled()
+    await call.answer("✅ Qo'lda to'lash yoqildi." if enabled else "❌ Qo'lda to'lash o'chirildi.")
+    text, markup = await _settings_category_view(callback_data.category)
+    await call.message.edit_text(text, reply_markup=markup)
 
 
 @router.callback_query(AdminSettingEditCallback.filter(), IsBotAdminFilter(ADMINS))
@@ -994,9 +1100,7 @@ async def admin_setting_edit_start(call: types.CallbackQuery, callback_data: Adm
     await state.update_data(setting_key=key)
     await state.set_state(AdminSettingsState.awaiting_content)
 
-    current_hint = ""
-    if current and current["text"]:
-        current_hint = f"\n\n<i>Hozirgi qiymat: <code>{html.quote(current['text'])}</code></i>"
+    current_hint = f"\n\n<i>Hozirgi qiymat:</i> {_setting_value_preview(key, current)}"
 
     if key in _SETTINGS_HINTS:
         await call.message.answer(
@@ -1005,32 +1109,37 @@ async def admin_setting_edit_start(call: types.CallbackQuery, callback_data: Adm
         )
         return
 
-    hint = ""
-    if current:
-        hint = "\n\n<i>Hozirgi kontent mavjud. Yangi xabar yuborsangiz, o'rnini egallaydi.</i>"
-
     await call.message.answer(
         f"✏️ <b>{label}</b> uchun yangi kontent yuboring.\n\n"
         "📌 Qoidalar:\n"
         "• Faqat matn → matn sifatida saqlanadi\n"
         "• Rasm + izoh (caption) → rasm bilan saqlanadi\n"
         "• <b>Bold</b>, <i>italic</i>, emoji — barchasi saqlanadi"
-        f"{hint}",
+        f"{current_hint}",
         reply_markup=create_cancel_markup(),
     )
 
 
+async def _return_to_settings_category(message: types.Message, key: str) -> None:
+    category_key = _KEY_TO_CATEGORY.get(key)
+    if not category_key:
+        await message.answer("⚙️ <b>SOZLAMALAR</b>", reply_markup=admin_settings_categories_keyboard())
+        return
+    text, markup = await _settings_category_view(category_key)
+    await message.answer(text, reply_markup=markup)
+
+
 @router.message(StateFilter(AdminSettingsState.awaiting_content), IsBotAdminFilter(ADMINS))
 async def admin_setting_receive_content(message: types.Message, state: FSMContext):
-    if message.text and message.text.strip() == COURSE_CREATE_CANCEL_TEXT:
-        await state.clear()
-        await message.answer("❌ Bekor qilindi.", reply_markup=main_menu_keyboard(user_id=message.from_user.id))
-        await message.answer("⚙️ <b>SOZLAMALAR</b>", reply_markup=admin_settings_keyboard())
-        return
-
     data = await state.get_data()
     key = data.get("setting_key", "")
     label = SETTINGS_KEYS.get(key, key)
+
+    if message.text and message.text.strip() == COURSE_CREATE_CANCEL_TEXT:
+        await state.clear()
+        await message.answer("❌ Bekor qilindi.", reply_markup=main_menu_keyboard(user_id=message.from_user.id))
+        await _return_to_settings_category(message, key)
+        return
 
     if key in TEXT_ONLY_SETTINGS:
         if not message.text:
@@ -1054,7 +1163,7 @@ async def admin_setting_receive_content(message: types.Message, state: FSMContex
             f"✅ <b>{label}</b> saqlandi: <code>{html.quote(value)}</code>",
             reply_markup=main_menu_keyboard(user_id=message.from_user.id),
         )
-        await message.answer("⚙️ <b>SOZLAMALAR</b>", reply_markup=admin_settings_keyboard())
+        await _return_to_settings_category(message, key)
         return
 
     if message.photo:
@@ -1074,7 +1183,7 @@ async def admin_setting_receive_content(message: types.Message, state: FSMContex
         f"✅ <b>{label}</b> muvaffaqiyatli saqlandi.",
         reply_markup=main_menu_keyboard(user_id=message.from_user.id),
     )
-    await message.answer("⚙️ <b>SOZLAMALAR</b>", reply_markup=admin_settings_keyboard())
+    await _return_to_settings_category(message, key)
 
 
 @router.callback_query(AdminMenuCallback.filter(F.section == "dashboard"), IsBotAdminFilter(ADMINS))

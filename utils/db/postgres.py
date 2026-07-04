@@ -148,6 +148,19 @@ class Database:
         result["payment_approval_group_id"] = group_id
         return result
 
+    async def is_manual_payment_enabled(self) -> bool:
+        row = await self.get_setting("payment_manual_enabled")
+        if row and row["text"] is not None and row["text"] != "":
+            return row["text"].strip() == "1"
+        return True  # sozlanmagan bo'lsa — standart holatda yoqilgan
+
+    async def toggle_manual_payment_enabled(self) -> bool:
+        new_value = not await self.is_manual_payment_enabled()
+        await self.upsert_setting(
+            key="payment_manual_enabled", text="1" if new_value else "0", photo_file_id=None,
+        )
+        return new_value
+
     async def upsert_setting(self, key: str, text: str | None, photo_file_id: str | None):
         sql = """
         INSERT INTO settings (key, text, photo_file_id, updated_at)
