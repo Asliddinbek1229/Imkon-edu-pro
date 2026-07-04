@@ -305,54 +305,104 @@ def _review_text_installment(detail) -> str:
     )
 
 
-def _review_keyboard(kind: str, target_id: int, telegram_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="✅ Tasdiqlash",
-                    callback_data=ManualReviewCallback(action="approve", kind=kind, target_id=target_id).pack(),
-                    style=ButtonStyle.SUCCESS,
-                ),
-                InlineKeyboardButton(
-                    text="❌ Rad etish",
-                    callback_data=ManualReviewCallback(action="reject", kind=kind, target_id=target_id).pack(),
-                    style=ButtonStyle.DANGER,
-                ),
-            ],
+# Ba'zi foydalanuvchilarning maxfiylik sozlamasi (Telegram: Settings → Privacy →
+# "Forwarded Messages" → hisobga havola qo'shishni taqiqlash) "tg://user?id=" turidagi
+# tugmani BUTUN XABARNI rad etishga majburlaydi — bu DOIMIY xato, qayta-qayta bir xil
+# tugma bilan urinish hech qachon yordam bermaydi. Shuning uchun bunday xatoda darhol
+# shu tugmasiz (fallback) klaviatura bilan qayta yuboriladi.
+_PRIVACY_ERROR = "BUTTON_USER_PRIVACY_RESTRICTED"
+
+
+def _review_keyboard(
+    kind: str, target_id: int, telegram_id: int, include_user_link: bool = True,
+) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(
+                text="✅ Tasdiqlash",
+                callback_data=ManualReviewCallback(action="approve", kind=kind, target_id=target_id).pack(),
+                style=ButtonStyle.SUCCESS,
+            ),
+            InlineKeyboardButton(
+                text="❌ Rad etish",
+                callback_data=ManualReviewCallback(action="reject", kind=kind, target_id=target_id).pack(),
+                style=ButtonStyle.DANGER,
+            ),
+        ],
+    ]
+    if include_user_link:
+        rows.append(
             [
                 InlineKeyboardButton(
                     text="👤 Userga yozish",
                     url=f"tg://user?id={telegram_id}",
                     style=ButtonStyle.PRIMARY,
                 )
-            ],
-        ]
-    )
+            ]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def _send_to_one(chat_id: int, text: str, markup: InlineKeyboardMarkup, receipt_file_id: str, receipt_kind: str) -> bool:
-    """Bitta manzilga chekni yuborishga 2 marta urinadi (tarmoq/vaqtinchalik xatolarga
-    chidamli bo'lishi uchun) va MUVAFFAQIYATSIZ bo'lsa haqiqiy sababni log qiladi —
-    aks holda nima uchun chek yetib bormaganini keyinchalik aniqlash imkonsiz bo'lardi."""
+async def _try_send(
+    chat_id: int, text: str, markup: InlineKeyboardMarkup, receipt_file_id: str, receipt_kind: str,
+) -> tuple[bool, Exception | None]:
+    try:
+        if receipt_kind == "photo":
+            await bot.send_photo(chat_id=chat_id, photo=receipt_file_id, caption=text, reply_markup=markup)
+        else:
+            await bot.send_document(chat_id=chat_id, document=receipt_file_id, caption=text, reply_markup=markup)
+        return True, None
+    except Exception as exc:
+        return False, exc
+
+
+async def _send_to_one(
+    chat_id: int,
+    text: str,
+    markup: InlineKeyboardMarkup,
+    fallback_markup: InlineKeyboardMarkup,
+    receipt_file_id: str,
+    receipt_kind: str,
+) -> bool:
+    """Bitta manzilga chekni yuborishga urinadi. Ikki xil xatoga chidamli:
+    1) Tarmoq/vaqtinchalik xato — 2 martagacha, orasida 1 soniya kutib qayta uradi.
+    2) `_PRIVACY_ERROR` — xaridorning maxfiylik sozlamasi "Userga yozish" tugmasini
+       taqiqlagan bo'lsa, DARHOL o'sha tugmasiz (fallback_markup) qayta yuboradi —
+       chunki bu xato qayta urinish bilan emas, faqat tugmani olib tashlash bilan
+       tuzaladi."""
     for attempt in range(1, 3):
-        try:
-            if receipt_kind == "photo":
-                await bot.send_photo(chat_id=chat_id, photo=receipt_file_id, caption=text, reply_markup=markup)
-            else:
-                await bot.send_document(chat_id=chat_id, document=receipt_file_id, caption=text, reply_markup=markup)
+        ok, exc = await _try_send(chat_id, text, markup, receipt_file_id, receipt_kind)
+        if ok:
             return True
-        except Exception as exc:
+
+        if exc and _PRIVACY_ERROR in str(exc):
             logger.warning(
-                "Qo'lda to'lov chekini yuborishda xatolik | chat_id=%s | urinish=%s/2 | xato=%s",
-                chat_id, attempt, exc,
+                "'Userga yozish' tugmasi taqiqlangan (xaridor maxfiyligi) — "
+                "tugmasiz qayta yuborilmoqda | chat_id=%s",
+                chat_id,
             )
-            if attempt < 2:
-                await asyncio.sleep(1)
+            ok, exc = await _try_send(chat_id, text, fallback_markup, receipt_file_id, receipt_kind)
+            if ok:
+                return True
+
+        logger.warning(
+            "Qo'lda to'lov chekini yuborishda xatolik | chat_id=%s | urinish=%s/2 | xato=%s",
+            chat_id, attempt, exc,
+        )
+        if attempt < 2:
+            await asyncio.sleep(1)
+
     return False
 
 
-async def _send_review(text: str, markup: InlineKeyboardMarkup, receipt_file_id: str, receipt_kind: str, log_ref: str) -> int:
+async def _send_review(
+    text: str,
+    markup: InlineKeyboardMarkup,
+    fallback_markup: InlineKeyboardMarkup,
+    receipt_file_id: str,
+    receipt_kind: str,
+    log_ref: str,
+) -> int:
     settings = await db.get_payment_settings()
     group_id = settings["payment_approval_group_id"]
     targets = [group_id] if group_id else []
@@ -360,14 +410,14 @@ async def _send_review(text: str, markup: InlineKeyboardMarkup, receipt_file_id:
     sent_count = 0
 
     for chat_id in [*targets, *fallback_targets]:
-        ok = await _send_to_one(chat_id, text, markup, receipt_file_id, receipt_kind)
+        ok = await _send_to_one(chat_id, text, markup, fallback_markup, receipt_file_id, receipt_kind)
         if ok:
             sent_count += 1
         elif targets:
             # Asosiy manzil (tasdiqlash guruhi) butunlay ishlamadi — adminlarga
             # shaxsiy xabar sifatida ham yuborishga urinamiz, chek yo'qolib ketmasin.
             for admin_id in ADMINS:
-                if await _send_to_one(admin_id, text, markup, receipt_file_id, receipt_kind):
+                if await _send_to_one(admin_id, text, markup, fallback_markup, receipt_file_id, receipt_kind):
                     sent_count += 1
 
     if not sent_count:
@@ -409,6 +459,7 @@ async def receive_receipt(message: types.Message, state: FSMContext):
         sent = await _send_review(
             _review_text_installment(detail),
             _review_keyboard("installment", detail["id"], detail["telegram_id"]),
+            _review_keyboard("installment", detail["id"], detail["telegram_id"], include_user_link=False),
             detail["receipt_file_id"], receipt_kind, f"installment_payment_id={detail['id']}",
         )
         course_name, amount, ref = detail["course_name"], detail["amount"], f"{detail['purchase_id']}/{detail['payment_number']}"
@@ -423,6 +474,7 @@ async def receive_receipt(message: types.Message, state: FSMContext):
         sent = await _send_review(
             _review_text_purchase(purchase),
             _review_keyboard("purchase", purchase["id"], purchase["telegram_id"]),
+            _review_keyboard("purchase", purchase["id"], purchase["telegram_id"], include_user_link=False),
             purchase["receipt_file_id"], receipt_kind, f"purchase_id={purchase['id']}",
         )
         course_name, amount, ref = purchase["course_name"], purchase["amount"], str(purchase["id"])
@@ -606,6 +658,22 @@ async def reject_manual_payment(call: types.CallbackQuery, callback_data: Manual
     )
 
 
+async def _resend_receipt(
+    chat_id: int, text: str, markup: InlineKeyboardMarkup, fallback_markup: InlineKeyboardMarkup, receipt_file_id: str,
+) -> None:
+    """`/cheklar` uchun — chek turi (rasm/hujjat) bazada saqlanmagani sabab avval
+    rasm, keyin hujjat sifatida sinaydi; har ikkalasida ham "Userga yozish"
+    tugmasi maxfiylik sababli rad etilsa, darhol shu tugmasiz qayta yuboriladi."""
+    for kind in ("photo", "document"):
+        ok, exc = await _try_send(chat_id, text, markup, receipt_file_id, kind)
+        if ok:
+            return
+        if exc and _PRIVACY_ERROR in str(exc):
+            ok, _ = await _try_send(chat_id, text, fallback_markup, receipt_file_id, kind)
+            if ok:
+                return
+
+
 @manual_router.message(Command("cheklar"), IsBotAdminFilter(ADMINS))
 async def list_pending_manual_receipts(message: types.Message):
     """Xavfsizlik to'ri: guruhga/adminlarga push-xabar yuborish muvaffaqiyatsiz
@@ -627,23 +695,11 @@ async def list_pending_manual_receipts(message: types.Message):
     for purchase in purchases:
         text = _review_text_purchase(purchase)
         markup = _review_keyboard("purchase", purchase["id"], purchase["telegram_id"])
-        try:
-            await bot.send_photo(
-                chat_id=message.chat.id, photo=purchase["receipt_file_id"], caption=text, reply_markup=markup,
-            )
-        except Exception:
-            await bot.send_document(
-                chat_id=message.chat.id, document=purchase["receipt_file_id"], caption=text, reply_markup=markup,
-            )
+        fallback_markup = _review_keyboard("purchase", purchase["id"], purchase["telegram_id"], include_user_link=False)
+        await _resend_receipt(message.chat.id, text, markup, fallback_markup, purchase["receipt_file_id"])
 
     for detail in installments:
         text = _review_text_installment(detail)
         markup = _review_keyboard("installment", detail["id"], detail["telegram_id"])
-        try:
-            await bot.send_photo(
-                chat_id=message.chat.id, photo=detail["receipt_file_id"], caption=text, reply_markup=markup,
-            )
-        except Exception:
-            await bot.send_document(
-                chat_id=message.chat.id, document=detail["receipt_file_id"], caption=text, reply_markup=markup,
-            )
+        fallback_markup = _review_keyboard("installment", detail["id"], detail["telegram_id"], include_user_link=False)
+        await _resend_receipt(message.chat.id, text, markup, fallback_markup, detail["receipt_file_id"])
