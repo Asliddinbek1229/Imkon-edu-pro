@@ -14,7 +14,7 @@ from handlers.users.payment.main import NextInstallmentCallback
 from handlers.users.purchases.main import MyPurchaseDetailCallback, MyPurchasesPageCallback
 from loader import bot, db
 from states import CouponState
-from utils.misc.api.course_payment import create_course_payment
+from utils.misc.api.course_payment import check_order_status, create_course_payment
 
 router = Router()
 
@@ -56,6 +56,40 @@ def fit_caption(text: str) -> str:
         return text
     suffix = "\n\n…\nTo'liq tavsif uchun admin bilan bog'laning."
     return text[: TELEGRAM_CAPTION_LIMIT - len(suffix)].rstrip() + suffix
+
+
+async def _sync_pending_purchase(active: dict) -> dict:
+    """Webhook kelmagan bo'lsa ham, Django'dan haqiqiy holatni tekshirib lokal bazani yangilaydi."""
+    if active["status"] != "pending":
+        return active
+
+    if active.get("is_installment"):
+        plan = await db.get_installment_plan_by_purchase(active["id"])
+        if not plan:
+            return active
+        next_payment = await db.get_next_pending_installment(plan["id"])
+        if not next_payment or not next_payment.get("click_order_id"):
+            return active
+        order_data = await check_order_status(next_payment["click_order_id"])
+        if order_data and order_data.get("paid"):
+            await db.approve_installment_by_click(
+                click_order_id=next_payment["click_order_id"],
+                invite_link=order_data.get("course_link") or None,
+            )
+        else:
+            return active
+    else:
+        if not active.get("click_order_id"):
+            return active
+        order_data = await check_order_status(active["click_order_id"])
+        if not (order_data and order_data.get("paid")):
+            return active
+        await db.approve_click_purchase(
+            click_order_id=active["click_order_id"],
+            invite_link=order_data.get("course_link") or None,
+        )
+
+    return await db.select_purchase_by_id(active["id"])
 
 
 async def _get_installment_continuation(purchase_id: int) -> dict | None:
@@ -337,6 +371,8 @@ async def render_course_detail(call: types.CallbackQuery, course_id: int, page: 
         user = await db.select_user(telegram_id=call.from_user.id)
         if user:
             active = await db.select_active_purchase_for_course(user["id"], course["id"], purchase_type="paid")
+            if active is not None and active["status"] == "pending":
+                active = await _sync_pending_purchase(active)
             if active is None:
                 pass  # Xarid yo'q — oddiy "Sotib olish" tugmasi
             elif active["status"] == "approved":
@@ -578,6 +614,81 @@ async def catalog_buy(call: types.CallbackQuery, callback_data: CatalogActionCal
         return
 
     await state.clear()
+
+    if course["price"] > 0:
+        user = await db.select_user(telegram_id=call.from_user.id)
+        if user:
+            existing = await db.select_active_purchase_for_course(
+                user["id"], course["id"], purchase_type="paid"
+            )
+            # Eski (keshlangan) xabardagi "Sotib olish" tugmasi bosilganda ham
+            # foydalanuvchi allaqachon tasdiqlangan xaridga ega bo'lib qolishi mumkin —
+            # bunda uni qayta to'lov jarayoniga kiritmaymiz.
+            if existing and existing["status"] == "approved" and not existing.get("is_installment"):
+                await call.answer("Bu kursni allaqachon sotib olgansiz!", show_alert=True)
+                access_link = existing.get("invite_link") or existing.get("course_telegram_link")
+                text = (
+                    "✅ <b>Siz bu kursni allaqachon sotib olgansiz!</b>\n\n"
+                    f"📚 Kurs: <b>{html.quote(course['name'])}</b>\n\n"
+                    + (
+                        "Pastdagi tugma orqali kursga qo'shiling."
+                        if access_link
+                        else "Admin tez orada kurs linkini yuboradi."
+                    )
+                )
+                buttons = []
+                if access_link:
+                    buttons.append([InlineKeyboardButton(
+                        text="🔗 Kursga qo'shilish", url=access_link, style=ButtonStyle.SUCCESS,
+                    )])
+                buttons.append([InlineKeyboardButton(
+                    text="📚 Katalogga qaytish",
+                    callback_data=CatalogPageCallback(page=callback_data.page).pack(),
+                    style=ButtonStyle.PRIMARY,
+                )])
+                await _send_or_edit(call, text, InlineKeyboardMarkup(inline_keyboard=buttons))
+                return
+            # "Davom ettirish" bosilganda eski to'liq to'lov buyurtmasini bekor qilishdan
+            # oldin CLICK'dan haqiqiy holatni tekshiramiz — aks holda webhook kechikkan
+            # taqdirda ALLAQACHON TO'LANGAN xarid soqov ravishda "bekor qilingan" bo'lib
+            # qolib, foydalanuvchi ikkinchi marta to'lashga majbur bo'lardi.
+            if (
+                existing
+                and existing["status"] == "pending"
+                and not existing.get("is_installment")
+                and existing.get("click_order_id")
+            ):
+                order_data = await check_order_status(existing["click_order_id"])
+                if order_data and order_data.get("paid"):
+                    approved = await db.approve_click_purchase(
+                        click_order_id=existing["click_order_id"],
+                        invite_link=order_data.get("course_link") or None,
+                    )
+                    if approved:
+                        access_link = approved.get("invite_link") or approved.get("course_telegram_link")
+                        await call.answer("To'lovingiz allaqachon tasdiqlangan!", show_alert=True)
+                        text = (
+                            "✅ <b>To'lovingiz allaqachon tasdiqlangan edi!</b>\n\n"
+                            f"📚 Kurs: <b>{html.quote(course['name'])}</b>\n\n"
+                            + (
+                                "Pastdagi tugma orqali kursga qo'shiling."
+                                if access_link
+                                else "Admin tez orada kurs linkini yuboradi."
+                            )
+                        )
+                        buttons = []
+                        if access_link:
+                            buttons.append([InlineKeyboardButton(
+                                text="🔗 Kursga qo'shilish", url=access_link, style=ButtonStyle.SUCCESS,
+                            )])
+                        buttons.append([InlineKeyboardButton(
+                            text="📚 Katalogga qaytish",
+                            callback_data=CatalogPageCallback(page=callback_data.page).pack(),
+                            style=ButtonStyle.PRIMARY,
+                        )])
+                        await _send_or_edit(call, text, InlineKeyboardMarkup(inline_keyboard=buttons))
+                        return
+
     await db.cancel_pending_purchases_for_course(call.from_user.id, callback_data.course_id)
 
     if course["price"] <= 0:

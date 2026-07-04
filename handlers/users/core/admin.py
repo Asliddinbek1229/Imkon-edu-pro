@@ -814,21 +814,12 @@ async def admin_panel(message: types.Message):
     await render_admin_menu(message)
 
 
-@router.message(Command("buyurtma"), IsBotAdminFilter(ADMINS))
-async def admin_purchase_detail_cmd(message: types.Message):
+async def _build_purchase_report(purchase_id: int) -> str | None:
     from utils.misc.api.course_payment import check_order_status
-    args = (message.text or "").split()
-    if len(args) < 2 or not args[1].isdigit():
-        await message.answer(
-            "Foydalanish: <code>/buyurtma &lt;xarid_id&gt;</code>\n"
-            "Misol: <code>/buyurtma 42</code>"
-        )
-        return
-    purchase_id = int(args[1])
+
     purchase = await db.select_purchase_by_id(purchase_id)
     if not purchase:
-        await message.answer(f"❌ Xarid #{purchase_id} topilmadi.")
-        return
+        return None
 
     lines = [f"🧾 <b>XARID #{purchase['id']} — TO'LIQ HISOBOT</b>\n"]
     lines.append(f"📚 Kurs: <b>{html.quote(purchase['course_name'])}</b>")
@@ -884,7 +875,54 @@ async def admin_purchase_detail_cmd(message: types.Message):
                 due = p["due_date"].strftime("%d.%m.%Y") if p.get("due_date") else "—"
                 lines.append(f"  {status_icon} {p['payment_number']}-qism: {format_price(p['amount'])} | {due}")
 
-    await message.answer("\n".join(lines))
+    return "\n".join(lines)
+
+
+@router.message(Command("buyurtma"), IsBotAdminFilter(ADMINS))
+async def admin_purchase_detail_cmd(message: types.Message):
+    args = (message.text or "").split()
+    if len(args) < 2 or not args[1].isdigit():
+        await message.answer(
+            "Foydalanish: <code>/buyurtma &lt;xarid_id&gt;</code>\n"
+            "Misol: <code>/buyurtma 42</code>\n\n"
+            "⚠️ Bu yerdagi <b>xarid_id</b> — botning O'Z ICHKI bazasidagi raqam, "
+            "CLICK/Django'dagi buyurtma raqami (masalan <code>pro_course_29</code> dagi 29) "
+            "bilan BOG'LIQ EMAS! Agar sizda faqat CLICK buyurtma raqami bo'lsa, "
+            "<code>/click &lt;click_order_id&gt;</code> dan foydalaning."
+        )
+        return
+    purchase_id = int(args[1])
+    report = await _build_purchase_report(purchase_id)
+    if not report:
+        await message.answer(f"❌ Xarid #{purchase_id} topilmadi.")
+        return
+    await message.answer(report)
+
+
+@router.message(Command("click"), IsBotAdminFilter(ADMINS))
+async def admin_purchase_by_click_order_cmd(message: types.Message):
+    """CLICK/Django tomonidagi order raqami (masalan "pro_course_29" dagi 29) bo'yicha
+    qidiradi — botning ichki xarid ID'sini bilish shart emas."""
+    args = (message.text or "").split()
+    if len(args) < 2 or not args[1].isdigit():
+        await message.answer(
+            "Foydalanish: <code>/click &lt;click_order_id&gt;</code>\n"
+            "Misol: agar Django'da <code>pro_course_29</code> bo'lsa — <code>/click 29</code>"
+        )
+        return
+    click_order_id = int(args[1])
+    purchase_id = await db.find_purchase_id_by_click_order_id(click_order_id)
+    if not purchase_id:
+        await message.answer(
+            f"❌ click_order_id=<code>{click_order_id}</code> bo'yicha hech qanday xarid topilmadi.\n"
+            "Ehtimol, bu buyurtma uchun botning o'z bazasida xarid yozuvi umuman yaratilmagan."
+        )
+        return
+    report = await _build_purchase_report(purchase_id)
+    if not report:
+        await message.answer(f"❌ Xarid #{purchase_id} topilmadi.")
+        return
+    await message.answer(report)
 
 
 @router.callback_query(AdminMenuCallback.filter(F.section == "main"), IsBotAdminFilter(ADMINS))

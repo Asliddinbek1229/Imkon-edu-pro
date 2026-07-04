@@ -518,6 +518,35 @@ async def my_purchase_retry(call: types.CallbackQuery, callback_data: MyPurchase
         await render_purchase_detail(call, purchase_id=new_purchase["id"], page=callback_data.page, answer=False)
         return
 
+    # "Qayta sotib olish" ushbu (eski, rad etilgan) xaridga tegishli bo'lsa-da,
+    # shu kurs uchun BOSHQA faol xarid bo'lishi mumkin (masalan CLICK'da to'langan,
+    # lekin webhook kechikkani uchun hali "pending"). Yangi to'lov yaratishdan oldin
+    # uni tekshirmasak, ALLAQACHON TO'LANGAN xarid create_click_pending_purchase
+    # ichida soqov ravishda "rejected" qilib bekor qilinib ketardi.
+    existing = await db.select_active_purchase_for_course(
+        old_purchase["user_id"], course["id"], purchase_type="paid"
+    )
+    if existing and existing["status"] == "approved" and not existing.get("is_installment"):
+        await call.answer("Bu kursni allaqachon sotib olgansiz!", show_alert=True)
+        await render_purchase_detail(call, purchase_id=existing["id"], page=callback_data.page, answer=False)
+        return
+    if (
+        existing
+        and existing["status"] == "pending"
+        and not existing.get("is_installment")
+        and existing.get("click_order_id")
+    ):
+        order_data = await check_order_status(existing["click_order_id"])
+        if order_data and order_data.get("paid"):
+            approved = await db.approve_click_purchase(
+                click_order_id=existing["click_order_id"],
+                invite_link=order_data.get("course_link") or None,
+            )
+            if approved:
+                await call.answer("To'lovingiz allaqachon tasdiqlangan!", show_alert=True)
+                await render_purchase_detail(call, purchase_id=approved["id"], page=callback_data.page, answer=False)
+                return
+
     # Pullik kurs: CLICK to'lov
     await call.answer("To'lov sahifasi tayyorlanmoqda…")
     result = await create_course_payment(

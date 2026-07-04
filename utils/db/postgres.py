@@ -663,7 +663,7 @@ class Database:
               AND p.course_id = $2
               AND p.purchase_type = $3
               AND p.status IN ('pending', 'approved')
-            ORDER BY p.id DESC
+            ORDER BY (p.status = 'approved') DESC, p.id DESC
             LIMIT 1;
             """
             return await self.execute(sql, user_id, course_id, purchase_type, fetchrow=True)
@@ -683,7 +683,7 @@ class Database:
         WHERE p.user_id = $1
           AND p.course_id = $2
           AND p.status IN ('pending', 'approved')
-        ORDER BY p.id DESC
+        ORDER BY (p.status = 'approved') DESC, p.id DESC
         LIMIT 1;
         """
         return await self.execute(sql, user_id, course_id, fetchrow=True)
@@ -738,6 +738,29 @@ class Database:
         WHERE p.id = $1;
         """
         return await self.execute(sql, purchase_id, fetchrow=True)
+
+    async def find_purchase_id_by_click_order_id(self, click_order_id: int) -> int | None:
+        """CLICK/Django tarafidagi order raqami (masalan "pro_course_29" dagi 29) —
+        botning ichki `purchases.id` bilan BOG'LIQ EMAS, alohida hisoblagich.
+        To'liq to'lovda bu raqam purchases.click_order_id ustunida, bo'lib to'lashda
+        esa installment_payments jadvalida saqlanadi — ikkalasini ham tekshiradi."""
+        purchase_id = await self.execute(
+            "SELECT id FROM purchases WHERE click_order_id = $1 ORDER BY id DESC LIMIT 1;",
+            click_order_id, fetchval=True,
+        )
+        if purchase_id:
+            return purchase_id
+        return await self.execute(
+            """
+            SELECT ipl.purchase_id
+            FROM installment_payments ip
+            JOIN installment_plans ipl ON ipl.id = ip.plan_id
+            WHERE ip.click_order_id = $1
+            ORDER BY ip.id DESC
+            LIMIT 1;
+            """,
+            click_order_id, fetchval=True,
+        )
 
     async def approve_purchase(self, purchase_id: int, approved_by: int, invite_link: str, admin_note: str | None = None):
         sql = """
