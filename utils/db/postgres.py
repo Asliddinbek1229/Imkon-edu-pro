@@ -1269,21 +1269,6 @@ class Database:
             return None
         return await self.select_purchase_by_id(purchase_id)
 
-    async def update_purchase_click_order(self, purchase_id: int, click_order_id: int) -> dict | None:
-        """Mavjud (hali pending) xaridga yangi CLICK buyurtma raqamini bog'laydi —
-        "to'lovni davom ettirish"da eski, muddati o'tgan havola o'rniga yangisini
-        yaratganda, xaridni bekor qilib qaytadan boshlamasdan xuddi shu yozuvni
-        yangilash uchun ishlatiladi (kupon/narx tarixi saqlanib qoladi)."""
-        sql = """
-        UPDATE purchases SET click_order_id = $2, updated_at = NOW()
-        WHERE id = $1 AND status = 'pending'
-        RETURNING id;
-        """
-        updated_id = await self.execute(sql, purchase_id, click_order_id, fetchval=True)
-        if not updated_id:
-            return None
-        return await self.select_purchase_by_id(updated_id)
-
     # ── INSTALLMENT PLANS ─────────────────────────────────────────────────────
 
     async def create_table_installment_plans(self):

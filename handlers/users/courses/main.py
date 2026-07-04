@@ -740,85 +740,38 @@ async def catalog_buy(call: types.CallbackQuery, callback_data: CatalogActionCal
                 existing
                 and existing["status"] == "pending"
                 and not existing.get("is_installment")
+                and existing.get("click_order_id")
             ):
-                if existing.get("click_order_id"):
-                    order_data = await check_order_status(existing["click_order_id"])
-                    if order_data and order_data.get("paid"):
-                        approved = await db.approve_click_purchase(
-                            click_order_id=existing["click_order_id"],
-                            invite_link=order_data.get("course_link") or None,
-                        )
-                        if approved:
-                            access_link = approved.get("invite_link") or approved.get("course_telegram_link")
-                            await call.answer("To'lovingiz allaqachon tasdiqlangan!", show_alert=True)
-                            text = (
-                                "✅ <b>To'lovingiz allaqachon tasdiqlangan edi!</b>\n\n"
-                                f"📚 Kurs: <b>{html.quote(course['name'])}</b>\n\n"
-                                + (
-                                    "Pastdagi tugma orqali kursga qo'shiling."
-                                    if access_link
-                                    else "Admin tez orada kurs linkini yuboradi."
-                                )
-                            )
-                            buttons = []
-                            if access_link:
-                                buttons.append([InlineKeyboardButton(
-                                    text="🔗 Kursga qo'shilish", url=access_link, style=ButtonStyle.SUCCESS,
-                                )])
-                            buttons.append([InlineKeyboardButton(
-                                text="📚 Katalogga qaytish",
-                                callback_data=CatalogPageCallback(page=callback_data.page).pack(),
-                                style=ButtonStyle.PRIMARY,
-                            )])
-                            await _send_or_edit(call, text, InlineKeyboardMarkup(inline_keyboard=buttons))
-                            return
-
-                    # Hali to'lanmagan — kupon/narx tarixi shu xaridda ALLAQACHON
-                    # qulflangan, shuning uchun kupon va to'lov usulini QAYTA
-                    # SO'RAMAYMIZ. Faqat eskirgan CLICK havolasi o'rniga yangisini
-                    # yaratib, xuddi shu xarid yozuviga bog'laymiz.
-                    result = await create_course_payment(
-                        tg_id=call.from_user.id,
-                        course_id=course["id"],
-                        course_name=course["name"],
-                        course_link="",
-                        amount=existing["amount"],
+                order_data = await check_order_status(existing["click_order_id"])
+                if order_data and order_data.get("paid"):
+                    approved = await db.approve_click_purchase(
+                        click_order_id=existing["click_order_id"],
+                        invite_link=order_data.get("course_link") or None,
                     )
-                    if result and result.get("payment_url"):
-                        await db.update_purchase_click_order(existing["id"], result["order_id"])
-                        await call.answer()
+                    if approved:
+                        access_link = approved.get("invite_link") or approved.get("course_telegram_link")
+                        await call.answer("To'lovingiz allaqachon tasdiqlangan!", show_alert=True)
                         text = (
-                            "💳 <b>CLICK orqali to'lov</b>\n\n"
-                            f"📚 Kurs: <b>{html.quote(course['name'])}</b>\n"
-                            f"💰 Summa: <b>{format_price(existing['amount'])}</b>\n\n"
-                            "Avvalgi to'lov havolasi eskirgan edi — yangisi tayyorlandi.\n"
-                            "Pastdagi tugmani bosib to'lovni amalga oshiring."
+                            "✅ <b>To'lovingiz allaqachon tasdiqlangan edi!</b>\n\n"
+                            f"📚 Kurs: <b>{html.quote(course['name'])}</b>\n\n"
+                            + (
+                                "Pastdagi tugma orqali kursga qo'shiling."
+                                if access_link
+                                else "Admin tez orada kurs linkini yuboradi."
+                            )
                         )
-                        markup = InlineKeyboardMarkup(inline_keyboard=[
-                            [InlineKeyboardButton(text="💳 CLICK orqali to'lash", url=result["payment_url"])],
-                            [InlineKeyboardButton(
-                                text="❌ Bekor qilish",
-                                callback_data=CatalogPageCallback(page=callback_data.page).pack(),
-                                style=ButtonStyle.DANGER,
-                            )],
-                        ])
-                        await _send_or_edit(call, text, markup)
+                        buttons = []
+                        if access_link:
+                            buttons.append([InlineKeyboardButton(
+                                text="🔗 Kursga qo'shilish", url=access_link, style=ButtonStyle.SUCCESS,
+                            )])
+                        buttons.append([InlineKeyboardButton(
+                            text="📚 Katalogga qaytish",
+                            callback_data=CatalogPageCallback(page=callback_data.page).pack(),
+                            style=ButtonStyle.PRIMARY,
+                        )])
+                        await _send_or_edit(call, text, InlineKeyboardMarkup(inline_keyboard=buttons))
                         return
-                    # Yangi havola yaratib bo'lmadi — pastga tushib eski (qayta boshlash) yo'lga o'tamiz.
-
-                else:
-                    # Qo'lda to'lash kutilayotgan edi — kupon/narx shu xaridda
-                    # qulflangan, karta ma'lumotlarini xuddi shu xarid uchun
-                    # qayta ko'rsatamiz, hech narsa qayta so'ralmaydi.
-                    from handlers.users.payment.manual import render_manual_payment_instructions
-
-                    await call.answer()
-                    msg = await _send_or_edit(call, "⏳ Yuklanmoqda...", None)
-                    msg_id = msg.message_id if msg else call.message.message_id
-                    await render_manual_payment_instructions(
-                        chat_id=call.message.chat.id, msg_id=msg_id, purchase=existing,
-                    )
-                    return
 
     await db.cancel_pending_purchases_for_course(call.from_user.id, callback_data.course_id)
 
