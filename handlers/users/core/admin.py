@@ -255,9 +255,20 @@ SETTINGS_KEYS = {
     "contact": "📞 Admin bilan bog'lanish",
     "support_group_id": "💬 Support guruh ID",
     "admin_username": "👤 Admin username",
+    "payment_card_number": "💳 To'lov kartasi raqami",
+    "payment_card_owner": "👤 Karta egasi",
+    "payment_bank_name": "🏦 Bank nomi",
+    "payment_approval_group_id": "🧾 To'lov tasdiqlash guruhi ID",
 }
 
-TEXT_ONLY_SETTINGS = {"support_group_id", "admin_username"}
+TEXT_ONLY_SETTINGS = {
+    "support_group_id",
+    "admin_username",
+    "payment_card_number",
+    "payment_card_owner",
+    "payment_bank_name",
+    "payment_approval_group_id",
+}
 
 _SETTINGS_HINTS = {
     "support_group_id": (
@@ -270,6 +281,28 @@ _SETTINGS_HINTS = {
         "👤 <b>Admin username</b>\n\n"
         "Admin Telegram username ini kiriting (<code>@</code> belgisiz ham bo'ladi).\n"
         "Misol: <code>biolog_mm02</code>"
+    ),
+    "payment_card_number": (
+        "💳 <b>To'lov kartasi raqami</b>\n\n"
+        "Qo'lda to'lash uchun foydalanuvchilarga ko'rsatiladigan karta raqamini kiriting.\n"
+        "Misol: <code>8600 1234 5678 9012</code>"
+    ),
+    "payment_card_owner": (
+        "👤 <b>Karta egasi</b>\n\n"
+        "Karta egasining F.I.O sini kiriting.\n"
+        "Misol: <code>Maqsudxon Mo'minxonov</code>"
+    ),
+    "payment_bank_name": (
+        "🏦 <b>Bank nomi</b>\n\n"
+        "Karta qaysi bankka tegishli ekanini kiriting.\n"
+        "Misol: <code>Xalq banki</code>"
+    ),
+    "payment_approval_group_id": (
+        "🧾 <b>To'lov tasdiqlash guruhi ID</b>\n\n"
+        "Qo'lda to'lash cheklari yuboriladigan guruhning Telegram ID sini kiriting.\n"
+        "Misol: <code>-1001234567890</code>\n\n"
+        "Agar bo'sh qoldirilsa, cheklar to'g'ridan-to'g'ri adminlarga shaxsiy xabar sifatida yuboriladi.\n"
+        "Guruh ID ni olish uchun guruhga @getmyid_bot yuboring."
     ),
 }
 
@@ -1004,7 +1037,7 @@ async def admin_setting_receive_content(message: types.Message, state: FSMContex
             await message.answer("Faqat matn kiriting.")
             return
         value = message.text.strip()
-        if key == "support_group_id":
+        if key in {"support_group_id", "payment_approval_group_id"}:
             try:
                 int(value)
             except ValueError:

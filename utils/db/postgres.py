@@ -126,6 +126,28 @@ class Database:
             return row["text"].strip().lstrip("@")
         return "biolog_mm02"
 
+    async def get_payment_settings(self) -> dict:
+        """Qo'lda to'lash uchun admin panelda sozlangan karta va guruh ma'lumotlari."""
+        keys = (
+            "payment_card_number",
+            "payment_card_owner",
+            "payment_bank_name",
+            "payment_approval_group_id",
+        )
+        result: dict = {}
+        for key in keys:
+            row = await self.get_setting(key)
+            result[key] = row["text"].strip() if row and row["text"] else ""
+
+        group_id = 0
+        if result["payment_approval_group_id"]:
+            try:
+                group_id = int(result["payment_approval_group_id"])
+            except ValueError:
+                group_id = 0
+        result["payment_approval_group_id"] = group_id
+        return result
+
     async def upsert_setting(self, key: str, text: str | None, photo_file_id: str | None):
         sql = """
         INSERT INTO settings (key, text, photo_file_id, updated_at)
@@ -762,22 +784,67 @@ class Database:
             click_order_id, fetchval=True,
         )
 
-    async def approve_purchase(self, purchase_id: int, approved_by: int, invite_link: str, admin_note: str | None = None):
+    async def submit_purchase_receipt(
+        self,
+        purchase_id: int,
+        telegram_id: int,
+        receipt_file_id: str,
+        card_number_used: str | None = None,
+    ):
+        """Qo'lda to'lash uchun foydalanuvchi yuborgan chekni saqlaydi."""
         sql = """
-        UPDATE purchases
-        SET status = 'approved',
-            approved_by = $2,
-            invite_link = $3,
-            admin_note = $4,
-            approved_at = NOW(),
+        UPDATE purchases p
+        SET receipt_file_id = $1,
+            card_number_used = $2,
+            status = 'pending',
+            admin_note = NULL,
             rejected_at = NULL,
             updated_at = NOW()
-        WHERE id = $1
-        RETURNING id;
+        FROM users u
+        WHERE p.id = $3
+          AND p.user_id = u.id
+          AND u.telegram_id = $4
+          AND p.status != 'approved'
+        RETURNING p.id;
         """
-        updated_id = await self.execute(sql, purchase_id, approved_by, invite_link, admin_note, fetchval=True)
+        updated_id = await self.execute(
+            sql, receipt_file_id, card_number_used, purchase_id, telegram_id, fetchval=True,
+        )
         if not updated_id:
             return None
+        return await self.select_purchase_by_id(updated_id)
+
+    async def approve_purchase(self, purchase_id: int, approved_by: int, invite_link: str, admin_note: str | None = None):
+        """Admin tomonidan qo'lda tasdiqlash (masalan chek tekshirilgach) —
+        kupon hisobini oshirish bilan bitta atomik tranzaksiyada (CLICK
+        tasdiqlashidagi `approve_click_purchase` bilan bir xil naqsh)."""
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                updated_id = await conn.fetchval(
+                    """
+                    UPDATE purchases
+                    SET status = 'approved',
+                        approved_by = $2,
+                        invite_link = $3,
+                        admin_note = $4,
+                        approved_at = NOW(),
+                        rejected_at = NULL,
+                        updated_at = NOW()
+                    WHERE id = $1 AND status = 'pending'
+                    RETURNING id;
+                    """,
+                    purchase_id, approved_by, invite_link, admin_note,
+                )
+                if not updated_id:
+                    return None
+                coupon_id = await conn.fetchval(
+                    "SELECT coupon_id FROM purchases WHERE id = $1", purchase_id,
+                )
+                if coupon_id:
+                    await conn.execute(
+                        "UPDATE coupons SET uses_count = uses_count + 1 WHERE id = $1",
+                        coupon_id,
+                    )
         return await self.select_purchase_by_id(updated_id)
 
     async def reject_purchase(self, purchase_id: int, rejected_by: int, admin_note: str):
@@ -1197,6 +1264,14 @@ class Database:
             "ALTER TABLE installment_payments ADD COLUMN IF NOT EXISTS click_order_id INTEGER;",
             execute=True,
         )
+        await self.execute(
+            "ALTER TABLE installment_payments ADD COLUMN IF NOT EXISTS receipt_file_id VARCHAR(500);",
+            execute=True,
+        )
+        await self.execute(
+            "ALTER TABLE installment_payments ADD COLUMN IF NOT EXISTS card_number_used VARCHAR(30);",
+            execute=True,
+        )
 
     async def create_installment_plan(
         self, purchase_id: int, total_amount: int, installments_count: int
@@ -1493,19 +1568,30 @@ class Database:
         return await self.get_installment_payment_detail(row["id"])
 
     async def approve_installment_payment(
-        self, installment_payment_id: int, approved_by: int, note: str = ""
+        self,
+        installment_payment_id: int,
+        approved_by: int,
+        invite_link: str | None = None,
+        note: str = "",
     ) -> dict | None:
-        """Admin qo'lda tasdiqlash — barcha o'zgarishlar bitta atomik tranzaksiyada."""
+        """Admin qo'lda tasdiqlash (masalan qo'lda to'lov cheki tekshirilgach) —
+        barcha o'zgarishlar bitta atomik tranzaksiyada, CLICK'dagi
+        `approve_installment_by_click` bilan bir xil naqsh (invite_link,
+        kupon hisoblash, 'pending' holatidan tasdiqlash — takroriy bosilsa
+        ikki marta ishlamasligi uchun)."""
         async with self.pool.acquire() as conn:
             async with conn.transaction():
-                # To'lov va plan ma'lumotlarini olish
                 row = await conn.fetchrow(
                     """
                     SELECT ip.id, ip.payment_number, ip.plan_id,
-                           ipl.installments_count, ipl.purchase_id
+                           ipl.installments_count, ipl.purchase_id,
+                           p.coupon_id,
+                           c.telegram_link AS course_telegram_link
                     FROM installment_payments ip
                     JOIN installment_plans ipl ON ipl.id = ip.plan_id
-                    WHERE ip.id = $1;
+                    JOIN purchases p ON p.id = ipl.purchase_id
+                    JOIN courses c ON c.id = p.course_id
+                    WHERE ip.id = $1 AND ip.status = 'pending';
                     """,
                     installment_payment_id,
                 )
@@ -1535,18 +1621,89 @@ class Database:
                         row["plan_id"],
                     )
 
-                # 4. Admin 1-to'lovni tasdiqlaganida purchases ni ham approve qilish
+                # 4. 1-to'lov bo'lsa — purchase ni tasdiqlash + kupon hisoblash
                 if row["payment_number"] == 1:
+                    link = invite_link or row["course_telegram_link"]
                     await conn.execute(
                         """
                         UPDATE purchases
-                        SET status='approved', approved_by=$2, approved_at=NOW(), updated_at=NOW()
+                        SET status='approved', approved_by=$2, invite_link=COALESCE($3, invite_link),
+                            approved_at=NOW(), updated_at=NOW()
                         WHERE id=$1 AND status='pending';
                         """,
-                        row["purchase_id"], approved_by,
+                        row["purchase_id"], approved_by, link,
                     )
+                    if row.get("coupon_id"):
+                        await conn.execute(
+                            "UPDATE coupons SET uses_count = uses_count + 1 WHERE id = $1",
+                            row["coupon_id"],
+                        )
 
         return await self.get_installment_payment_detail(installment_payment_id)
+
+    async def reject_installment_receipt(
+        self, installment_payment_id: int, rejected_by: int, note: str
+    ) -> dict | None:
+        """Qo'lda yuborilgan chekni rad etish — to'lov 'pending' holatida qoladi
+        (installment_payments'da 'rejected' holati yo'q), foydalanuvchi qayta
+        chek yuborishi mumkin bo'lishi uchun chek maydonlari tozalanadi."""
+        sql = """
+        UPDATE installment_payments
+        SET receipt_file_id = NULL,
+            card_number_used = NULL,
+            approved_by = $2,
+            admin_note = $3
+        WHERE id = $1 AND status = 'pending'
+        RETURNING id;
+        """
+        updated_id = await self.execute(sql, installment_payment_id, rejected_by, note, fetchval=True)
+        if not updated_id:
+            return None
+        return await self.get_installment_payment_detail(updated_id)
+
+    async def select_user_installment_payment(
+        self, telegram_id: int, installment_payment_id: int
+    ) -> dict | None:
+        """Foydalanuvchiga tegishli installment_payment ekanini tekshirib qaytaradi
+        (qo'lda to'lov cheki yuborishdan oldin egalikni tasdiqlash uchun)."""
+        sql = """
+        SELECT ip.*
+        FROM installment_payments ip
+        JOIN installment_plans ipl ON ipl.id = ip.plan_id
+        JOIN purchases p ON p.id = ipl.purchase_id
+        JOIN users u ON u.id = p.user_id
+        WHERE ip.id = $1 AND u.telegram_id = $2;
+        """
+        return await self.execute(sql, installment_payment_id, telegram_id, fetchrow=True)
+
+    async def submit_installment_receipt(
+        self,
+        installment_payment_id: int,
+        telegram_id: int,
+        receipt_file_id: str,
+        card_number_used: str | None = None,
+    ) -> dict | None:
+        """Qo'lda to'lash uchun bo'lib to'lovning (odatda 1-qism) chekini saqlaydi."""
+        sql = """
+        UPDATE installment_payments ip
+        SET receipt_file_id = $1,
+            card_number_used = $2,
+            admin_note = NULL
+        FROM installment_plans ipl, purchases p, users u
+        WHERE ip.id = $3
+          AND ip.plan_id = ipl.id
+          AND ipl.purchase_id = p.id
+          AND p.user_id = u.id
+          AND u.telegram_id = $4
+          AND ip.status = 'pending'
+        RETURNING ip.id;
+        """
+        updated_id = await self.execute(
+            sql, receipt_file_id, card_number_used, installment_payment_id, telegram_id, fetchval=True,
+        )
+        if not updated_id:
+            return None
+        return await self.get_installment_payment_detail(updated_id)
 
     async def get_upcoming_due_installments(self) -> list:
         sql = """
