@@ -60,6 +60,8 @@ class Database:
         await self.create_table_installment_plans()
         await self.create_table_installment_payments()
         await self.create_table_webhook_events()
+        await self.create_table_gifts()
+        await self.create_table_course_gifts()
         await self.ensure_db_indexes()
 
     async def create_table_users(self):
@@ -253,6 +255,7 @@ class Database:
             "ALTER TABLE courses ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
             "ALTER TABLE courses ADD COLUMN IF NOT EXISTS video_file_id VARCHAR(500)",
             "ALTER TABLE courses ADD COLUMN IF NOT EXISTS installment_available BOOLEAN NOT NULL DEFAULT FALSE",
+            "ALTER TABLE courses ADD COLUMN IF NOT EXISTS gift_enabled BOOLEAN NOT NULL DEFAULT FALSE",
         ]
         for query in alter_queries:
             await self.execute(query, execute=True)
@@ -722,6 +725,17 @@ class Database:
         LIMIT 1;
         """
         return await self.execute(sql, user_id, course_id, fetchrow=True)
+
+    async def has_active_purchase_for_course(
+        self, telegram_id: int, course_id: int, purchase_type: str | None = None
+    ) -> bool:
+        """`create_free_purchase`/`create_pending_purchase` chaqirishdan OLDIN — xarid
+        haqiqatan YANGI bo'ladimi (sovg'a faqat yangi xaridda yuborilishi uchun) tekshirish."""
+        user = await self.select_user(telegram_id=telegram_id)
+        if not user:
+            return False
+        existing = await self.select_active_purchase_for_course(user["id"], course_id, purchase_type=purchase_type)
+        return existing is not None
 
     async def create_free_purchase(self, telegram_id: int, course_id: int):
         user = await self.select_user(telegram_id=telegram_id)
@@ -1840,6 +1854,146 @@ class Database:
     async def set_course_installment(self, course_id: int, enabled: bool) -> dict | None:
         sql = "UPDATE courses SET installment_available = $1 WHERE id = $2 RETURNING *;"
         return await self.execute(sql, enabled, course_id, fetchrow=True)
+
+    # ── SOVG'ALAR (GIFTS) ───────────────────────────────────────────────────────
+
+    async def create_table_gifts(self) -> None:
+        sql = """
+        CREATE TABLE IF NOT EXISTS gifts (
+            id SERIAL PRIMARY KEY,
+            title VARCHAR(200) NOT NULL,
+            description TEXT,
+            file_id VARCHAR(500) NOT NULL,
+            file_type VARCHAR(20) NOT NULL DEFAULT 'document',
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        """
+        await self.execute(sql, execute=True)
+
+    async def create_table_course_gifts(self) -> None:
+        sql = """
+        CREATE TABLE IF NOT EXISTS course_gifts (
+            id SERIAL PRIMARY KEY,
+            course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+            gift_id INTEGER NOT NULL REFERENCES gifts(id) ON DELETE CASCADE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE (course_id, gift_id)
+        );
+        """
+        await self.execute(sql, execute=True)
+
+    async def add_gift(self, title: str, description: str | None, file_id: str, file_type: str) -> dict | None:
+        sql = """
+        INSERT INTO gifts (title, description, file_id, file_type)
+        VALUES ($1, $2, $3, $4)
+        RETURNING *;
+        """
+        return await self.execute(sql, title, description, file_id, file_type, fetchrow=True)
+
+    async def list_gifts(self, is_active: bool | None = None) -> list:
+        if is_active is None:
+            sql = "SELECT * FROM gifts ORDER BY created_at DESC;"
+            return await self.execute(sql, fetch=True)
+        sql = "SELECT * FROM gifts WHERE is_active = $1 ORDER BY created_at DESC;"
+        return await self.execute(sql, is_active, fetch=True)
+
+    async def get_gift(self, gift_id: int) -> dict | None:
+        return await self.execute("SELECT * FROM gifts WHERE id = $1;", gift_id, fetchrow=True)
+
+    async def update_gift_field(self, gift_id: int, field_name: str, value) -> dict | None:
+        allowed_fields = {"title", "description", "file_id", "file_type"}
+        if field_name not in allowed_fields:
+            raise ValueError("Noto'g'ri gift field")
+        sql = f"""
+        UPDATE gifts
+        SET {field_name} = $1,
+            updated_at = NOW()
+        WHERE id = $2
+        RETURNING *;
+        """
+        return await self.execute(sql, value, gift_id, fetchrow=True)
+
+    async def toggle_gift_active(self, gift_id: int) -> dict | None:
+        sql = """
+        UPDATE gifts
+        SET is_active = NOT is_active,
+            updated_at = NOW()
+        WHERE id = $1
+        RETURNING *;
+        """
+        return await self.execute(sql, gift_id, fetchrow=True)
+
+    async def delete_gift(self, gift_id: int) -> None:
+        await self.execute("DELETE FROM gifts WHERE id = $1;", gift_id, execute=True)
+
+    async def set_course_gift_enabled(self, course_id: int, enabled: bool) -> dict | None:
+        sql = "UPDATE courses SET gift_enabled = $1, updated_at = NOW() WHERE id = $2 RETURNING *;"
+        return await self.execute(sql, enabled, course_id, fetchrow=True)
+
+    async def list_course_gifts(self, course_id: int, only_active: bool = False) -> list:
+        if only_active:
+            sql = """
+            SELECT g.*
+            FROM gifts g
+            JOIN course_gifts cg ON cg.gift_id = g.id
+            WHERE cg.course_id = $1 AND g.is_active = TRUE
+            ORDER BY g.created_at ASC;
+            """
+        else:
+            sql = """
+            SELECT g.*
+            FROM gifts g
+            JOIN course_gifts cg ON cg.gift_id = g.id
+            WHERE cg.course_id = $1
+            ORDER BY g.created_at ASC;
+            """
+        return await self.execute(sql, course_id, fetch=True)
+
+    async def count_course_gifts(self, course_id: int) -> int:
+        sql = "SELECT COUNT(*) FROM course_gifts WHERE course_id = $1;"
+        return await self.execute(sql, course_id, fetchval=True)
+
+    async def list_all_gifts_with_attachment(self, course_id: int) -> list:
+        """Barcha aktiv sovg'alarni + shu kursga biriktirilganmi degan flag bilan qaytaradi."""
+        sql = """
+        SELECT g.*, (cg.id IS NOT NULL) AS is_attached
+        FROM gifts g
+        LEFT JOIN course_gifts cg ON cg.gift_id = g.id AND cg.course_id = $1
+        WHERE g.is_active = TRUE
+        ORDER BY g.created_at DESC;
+        """
+        return await self.execute(sql, course_id, fetch=True)
+
+    async def list_all_courses_with_gift_attachment(self, gift_id: int) -> list:
+        """Barcha (faol) kurslarni + shu sovg'a biriktirilganmi degan flag bilan qaytaradi."""
+        sql = """
+        SELECT c.*, (cg.id IS NOT NULL) AS is_attached
+        FROM courses c
+        LEFT JOIN course_gifts cg ON cg.course_id = c.id AND cg.gift_id = $1
+        WHERE c.is_active = TRUE
+        ORDER BY c.sort_order ASC, c.id ASC;
+        """
+        return await self.execute(sql, gift_id, fetch=True)
+
+    async def toggle_course_gift_attachment(self, course_id: int, gift_id: int) -> bool:
+        """True — biriktirildi, False — ajratildi."""
+        existing = await self.execute(
+            "SELECT id FROM course_gifts WHERE course_id = $1 AND gift_id = $2;",
+            course_id, gift_id, fetchval=True,
+        )
+        if existing:
+            await self.execute(
+                "DELETE FROM course_gifts WHERE course_id = $1 AND gift_id = $2;",
+                course_id, gift_id, execute=True,
+            )
+            return False
+        await self.execute(
+            "INSERT INTO course_gifts (course_id, gift_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;",
+            course_id, gift_id, execute=True,
+        )
+        return True
 
     # ─── Webhook idempotentlik jadvali ───────────────────────────────────────
 

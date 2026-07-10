@@ -24,7 +24,7 @@ from filters.admin import IsBotAdminFilter
 from handlers.users.core.start import main_menu_keyboard
 from keyboards.inline.buttons import are_you_sure_markup
 from loader import bot, db
-from states import AdminBroadcastState, AdminCouponState, AdminSettingsState, AdminState, CourseAdminState
+from states import AdminBroadcastState, AdminCouponState, AdminGiftState, AdminSettingsState, AdminState, CourseAdminState
 from utils.pgtoexcel import export_to_excel
 
 logger = logging.getLogger(__name__)
@@ -134,6 +134,38 @@ class AdminInstallmentCallback(CallbackData, prefix="adinst"):
 class AdminCourseInstallmentCallback(CallbackData, prefix="adcourinst"):
     course_id: int
     page: int = 1
+
+
+class AdminGiftCallback(CallbackData, prefix="adgift"):
+    action: str  # list | add | view | toggle | delete
+    gift_id: int = 0
+
+
+class AdminGiftEditCallback(CallbackData, prefix="adgiftedit"):
+    field: str  # title | description | file
+    gift_id: int
+
+
+class AdminCourseGiftToggleCallback(CallbackData, prefix="adcgtoggle"):
+    course_id: int
+
+
+class AdminCourseGiftMenuCallback(CallbackData, prefix="adcgmenu"):
+    course_id: int
+
+
+class AdminCourseGiftAttachCallback(CallbackData, prefix="adcgattach"):
+    course_id: int
+    gift_id: int
+
+
+class AdminGiftCourseMenuCallback(CallbackData, prefix="adgcmenu"):
+    gift_id: int
+
+
+class AdminGiftCourseAttachCallback(CallbackData, prefix="adgcattach"):
+    gift_id: int
+    course_id: int
 
 
 def format_price(price: int) -> str:
@@ -250,6 +282,13 @@ def admin_main_keyboard() -> InlineKeyboardMarkup:
                     callback_data=AdminMenuCallback(section="installments").pack(),
                     style=ButtonStyle.PRIMARY,
                 ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🎁 Sovg'alar",
+                    callback_data=AdminMenuCallback(section="gifts").pack(),
+                    style=ButtonStyle.PRIMARY,
+                )
             ],
         ]
     )
@@ -662,11 +701,13 @@ def admin_course_detail_text(course) -> str:
     price_visible = "✅ Ko'rinadi" if course["show_price"] else "🚫 Yashirilgan"
     video_status = "✅ Bor" if course.get("video_file_id") else "🚫 Yo'q"
     inst_status = "✅ Yoqilgan" if course.get("installment_available") else "🚫 O'chirilgan"
+    gift_status = "✅ Yoqilgan" if course.get("gift_enabled") else "🚫 O'chirilgan"
     return (
         f"📘 <b>{html.quote(course['name'])}</b>\n"
         f"Holat: <b>{status}</b>\n"
         f"Narx: <b>{format_price(course['price'])}</b> ({price_visible})\n"
         f"Bo'lib to'lash: <b>{inst_status}</b>\n"
+        f"Sovg'a yuborish: <b>{gift_status}</b>\n"
         f"Video darslar: <b>{course['video_count']} ta</b>\n"
         f"Muallif: {html.quote(course['author'])}\n"
         f"Davomiylik: {html.quote(course['duration'] or '-')}\n"
@@ -819,6 +860,18 @@ def admin_course_detail_keyboard(course) -> InlineKeyboardMarkup:
                     text="📅 Bo'lib to'lash: " + ("✅" if course.get("installment_available") else "🚫"),
                     callback_data=AdminCourseInstallmentCallback(course_id=course["id"]).pack(),
                     style=ButtonStyle.SUCCESS if course.get("installment_available") else ButtonStyle.DANGER,
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🎁 Sovg'a: " + ("✅" if course.get("gift_enabled") else "🚫"),
+                    callback_data=AdminCourseGiftToggleCallback(course_id=course["id"]).pack(),
+                    style=ButtonStyle.SUCCESS if course.get("gift_enabled") else ButtonStyle.DANGER,
+                ),
+                InlineKeyboardButton(
+                    text="🎁 Sovg'alarni biriktirish",
+                    callback_data=AdminCourseGiftMenuCallback(course_id=course["id"]).pack(),
+                    style=ButtonStyle.PRIMARY,
                 ),
             ],
             [
@@ -3373,3 +3426,505 @@ async def admin_installments_menu(call: types.CallbackQuery):
         await call.message.answer(text, reply_markup=markup)
         return
     await call.message.edit_text(text, reply_markup=markup)
+
+
+# ── GIFT MANAGEMENT (Sovg'alar kutubxonasi) ───────────────────────────────────
+
+GIFT_FILE_TYPE_LABELS = {
+    "document": "📄 Fayl",
+    "video": "🎬 Video",
+    "photo": "🖼 Rasm",
+    "audio": "🎵 Audio",
+}
+
+
+def _extract_gift_file(message: types.Message) -> tuple[str | None, str | None]:
+    if message.document:
+        return message.document.file_id, "document"
+    if message.video:
+        return message.video.file_id, "video"
+    if message.photo:
+        return message.photo[-1].file_id, "photo"
+    if message.audio:
+        return message.audio.file_id, "audio"
+    return None, None
+
+
+def _gift_list_text(gifts: list) -> str:
+    if not gifts:
+        return "🎁 <b>SOVG'ALAR</b>\n\nHozircha sovg'alar yo'q."
+    lines = ["🎁 <b>SOVG'ALAR</b>\n"]
+    for g in gifts:
+        active = "✅" if g["is_active"] else "🚫"
+        type_label = GIFT_FILE_TYPE_LABELS.get(g["file_type"], "📎 Fayl")
+        lines.append(f"{active} {type_label} <b>{html.quote(g['title'])}</b>")
+    return "\n".join(lines)
+
+
+def _gift_list_keyboard(gifts: list) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    for g in gifts:
+        active_icon = "✅" if g["is_active"] else "🚫"
+        rows.append([
+            InlineKeyboardButton(
+                text=f"{active_icon} {g['title']}",
+                callback_data=AdminGiftCallback(action="view", gift_id=g["id"]).pack(),
+                style=ButtonStyle.PRIMARY,
+            )
+        ])
+    rows.append([
+        InlineKeyboardButton(
+            text="➕ Yangi sovg'a",
+            callback_data=AdminGiftCallback(action="add").pack(),
+            style=ButtonStyle.SUCCESS,
+        )
+    ])
+    rows.append([
+        InlineKeyboardButton(
+            text="↩️ Admin panel",
+            callback_data=AdminMenuCallback(section="main").pack(),
+            style=ButtonStyle.PRIMARY,
+        )
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _gift_detail_text(g: dict, attached_courses: list | None = None) -> str:
+    active = "✅ Faol" if g["is_active"] else "🚫 Faol emas"
+    type_label = GIFT_FILE_TYPE_LABELS.get(g["file_type"], "📎 Fayl")
+    if attached_courses:
+        courses_str = ", ".join(html.quote(c["name"]) for c in attached_courses)
+    else:
+        courses_str = "hech qaysi kursga biriktirilmagan"
+    return (
+        f"🎁 <b>SOVG'A: {html.quote(g['title'])}</b>\n\n"
+        f"Turi: <b>{type_label}</b>\n"
+        f"Holat: <b>{active}</b>\n"
+        f"Tavsif: {html.quote(g['description']) if g.get('description') else '-'}\n"
+        f"Biriktirilgan kurslar: {courses_str}"
+    )
+
+
+def _gift_detail_keyboard(g: dict) -> InlineKeyboardMarkup:
+    gid = g["id"]
+    toggle_text = "🚫 O'chirish" if g["is_active"] else "✅ Yoqish"
+    toggle_style = ButtonStyle.DANGER if g["is_active"] else ButtonStyle.SUCCESS
+
+    def edit_btn(label: str, field: str) -> InlineKeyboardButton:
+        return InlineKeyboardButton(
+            text=label,
+            callback_data=AdminGiftEditCallback(field=field, gift_id=gid).pack(),
+            style=ButtonStyle.PRIMARY,
+        )
+
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [edit_btn("✏️ Nomi", "title"), edit_btn("✏️ Tavsif", "description")],
+        [edit_btn("📎 Fayl", "file")],
+        [
+            InlineKeyboardButton(
+                text="📚 Kurslarga biriktirish",
+                callback_data=AdminGiftCourseMenuCallback(gift_id=gid).pack(),
+                style=ButtonStyle.PRIMARY,
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text=toggle_text,
+                callback_data=AdminGiftCallback(action="toggle", gift_id=gid).pack(),
+                style=toggle_style,
+            ),
+            InlineKeyboardButton(
+                text="🗑 O'chirish",
+                callback_data=AdminGiftCallback(action="delete", gift_id=gid).pack(),
+                style=ButtonStyle.DANGER,
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                text="↩️ Sovg'alar",
+                callback_data=AdminMenuCallback(section="gifts").pack(),
+                style=ButtonStyle.PRIMARY,
+            )
+        ],
+    ])
+
+
+async def _gift_attached_courses(gift_id: int) -> list:
+    all_courses = await db.select_all_courses()
+    attached = []
+    for c in all_courses:
+        course_gifts = await db.list_course_gifts(c["id"])
+        if any(cg["id"] == gift_id for cg in course_gifts):
+            attached.append(c)
+    return attached
+
+
+@router.callback_query(AdminMenuCallback.filter(F.section == "gifts"), IsBotAdminFilter(ADMINS))
+async def admin_gift_menu(call: types.CallbackQuery, state: FSMContext):
+    await state.clear()
+    await call.answer()
+    gifts = await db.list_gifts()
+    text = _gift_list_text(gifts)
+    markup = _gift_list_keyboard(gifts)
+    if call.message.photo:
+        await call.message.delete()
+        await call.message.answer(text, reply_markup=markup)
+        return
+    await call.message.edit_text(text, reply_markup=markup)
+
+
+@router.callback_query(AdminGiftCallback.filter(F.action == "view"), IsBotAdminFilter(ADMINS))
+async def admin_gift_view(call: types.CallbackQuery, callback_data: AdminGiftCallback):
+    g = await db.get_gift(callback_data.gift_id)
+    if not g:
+        await call.answer("Sovg'a topilmadi.", show_alert=True)
+        return
+    await call.answer()
+    attached = await _gift_attached_courses(g["id"])
+    if call.message.photo:
+        await call.message.delete()
+    await call.message.answer(_gift_detail_text(g, attached), reply_markup=_gift_detail_keyboard(g))
+
+
+@router.callback_query(AdminGiftCallback.filter(F.action == "toggle"), IsBotAdminFilter(ADMINS))
+async def admin_gift_toggle(call: types.CallbackQuery, callback_data: AdminGiftCallback):
+    g = await db.toggle_gift_active(callback_data.gift_id)
+    if not g:
+        await call.answer("Sovg'a topilmadi.", show_alert=True)
+        return
+    status = "yoqildi" if g["is_active"] else "o'chirildi"
+    await call.answer(f"Sovg'a {status}.")
+    attached = await _gift_attached_courses(g["id"])
+    await call.message.edit_text(_gift_detail_text(g, attached), reply_markup=_gift_detail_keyboard(g))
+
+
+@router.callback_query(AdminGiftCallback.filter(F.action == "delete"), IsBotAdminFilter(ADMINS))
+async def admin_gift_delete(call: types.CallbackQuery, callback_data: AdminGiftCallback):
+    await db.delete_gift(callback_data.gift_id)
+    await call.answer("Sovg'a o'chirildi.")
+    gifts = await db.list_gifts()
+    text = _gift_list_text(gifts)
+    markup = _gift_list_keyboard(gifts)
+    await call.message.edit_text(text, reply_markup=markup)
+
+
+# ── GIFT EDIT ─────────────────────────────────────────────────────────────────
+
+async def _render_gift(gift_id: int) -> tuple[str | None, object]:
+    g = await db.get_gift(gift_id)
+    if not g:
+        return None, None
+    attached = await _gift_attached_courses(gift_id)
+    return _gift_detail_text(g, attached), _gift_detail_keyboard(g)
+
+
+@router.callback_query(AdminGiftEditCallback.filter(), IsBotAdminFilter(ADMINS))
+async def admin_gift_edit_start(
+    call: types.CallbackQuery,
+    callback_data: AdminGiftEditCallback,
+    state: FSMContext,
+):
+    await state.clear()
+    gift_id = callback_data.gift_id
+    field = callback_data.field
+    g = await db.get_gift(gift_id)
+    if not g:
+        await call.answer("Sovg'a topilmadi.", show_alert=True)
+        return
+    await call.answer()
+    await state.update_data(editing_gift_id=gift_id)
+
+    cancel_markup = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(
+            text="❌ Bekor",
+            callback_data=AdminGiftCallback(action="view", gift_id=gift_id).pack(),
+            style=ButtonStyle.DANGER,
+        )
+    ]])
+
+    if field == "title":
+        await state.set_state(AdminGiftState.edit_title)
+        await call.message.answer(
+            f"✏️ <b>Yangi nom</b>\n\nHozirgi: <b>{html.quote(g['title'])}</b>\n\nYangi nom kiriting:",
+            reply_markup=cancel_markup,
+        )
+    elif field == "description":
+        await state.set_state(AdminGiftState.edit_description)
+        await call.message.answer(
+            "✏️ <b>Yangi tavsif</b>\n\nYangi tavsif kiriting yoki <code>skip</code> — bo'sh qoldirish uchun:",
+            reply_markup=cancel_markup,
+        )
+    elif field == "file":
+        await state.set_state(AdminGiftState.edit_file)
+        await call.message.answer(
+            "📎 <b>Yangi fayl</b>\n\nDocument, video, rasm yoki audio yuboring:",
+            reply_markup=cancel_markup,
+        )
+
+
+@router.message(StateFilter(AdminGiftState.edit_title), IsBotAdminFilter(ADMINS))
+async def admin_gift_edit_title(message: types.Message, state: FSMContext):
+    title = (message.text or "").strip()
+    if not title:
+        await message.answer("❌ Nom bo'sh bo'lmasin.")
+        return
+    data = await state.get_data()
+    await db.update_gift_field(data["editing_gift_id"], "title", title)
+    await state.clear()
+    text, markup = await _render_gift(data["editing_gift_id"])
+    await message.answer(f"✅ Nom yangilandi: <b>{html.quote(title)}</b>")
+    await message.answer(text, reply_markup=markup)
+
+
+@router.message(StateFilter(AdminGiftState.edit_description), IsBotAdminFilter(ADMINS))
+async def admin_gift_edit_description(message: types.Message, state: FSMContext):
+    raw = (message.text or "").strip()
+    description = None if raw.lower() in SKIP_TEXTS else raw
+    data = await state.get_data()
+    await db.update_gift_field(data["editing_gift_id"], "description", description)
+    await state.clear()
+    text, markup = await _render_gift(data["editing_gift_id"])
+    await message.answer("✅ Tavsif yangilandi.")
+    await message.answer(text, reply_markup=markup)
+
+
+@router.message(StateFilter(AdminGiftState.edit_file), IsBotAdminFilter(ADMINS))
+async def admin_gift_edit_file(message: types.Message, state: FSMContext):
+    file_id, file_type = _extract_gift_file(message)
+    if not file_id:
+        await message.answer("❌ Document, video, rasm yoki audio yuboring.")
+        return
+    data = await state.get_data()
+    gift_id = data["editing_gift_id"]
+    await db.update_gift_field(gift_id, "file_type", file_type)
+    await db.update_gift_field(gift_id, "file_id", file_id)
+    await state.clear()
+    text, markup = await _render_gift(gift_id)
+    await message.answer("✅ Fayl yangilandi.")
+    await message.answer(text, reply_markup=markup)
+
+
+# ── GIFT ADD ──────────────────────────────────────────────────────────────────
+
+@router.callback_query(AdminGiftCallback.filter(F.action == "add"), IsBotAdminFilter(ADMINS))
+async def admin_gift_add_start(call: types.CallbackQuery, state: FSMContext):
+    await call.answer()
+    await state.clear()
+    await state.set_state(AdminGiftState.enter_title)
+    await call.message.edit_text(
+        "🎁 <b>YANGI SOVG'A</b>\n\nSovg'a nomini kiriting:\n<i>Misol: DTM formulalar to'plami</i>",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="❌ Bekor",
+                callback_data=AdminMenuCallback(section="gifts").pack(),
+                style=ButtonStyle.DANGER,
+            )
+        ]]),
+    )
+
+
+@router.message(StateFilter(AdminGiftState.enter_title), IsBotAdminFilter(ADMINS))
+async def admin_gift_enter_title(message: types.Message, state: FSMContext):
+    title = (message.text or "").strip()
+    if not title:
+        await message.answer("❌ Nom bo'sh bo'lmasin.")
+        return
+    await state.update_data(gift_title=title)
+    await state.set_state(AdminGiftState.enter_description)
+    await message.answer(
+        f"✅ Nom: <b>{html.quote(title)}</b>\n\n"
+        "Sovg'a tavsifini kiriting (ixtiyoriy).\nO'tkazib yuborish uchun: <code>skip</code>"
+    )
+
+
+@router.message(StateFilter(AdminGiftState.enter_description), IsBotAdminFilter(ADMINS))
+async def admin_gift_enter_description(message: types.Message, state: FSMContext):
+    raw = (message.text or "").strip()
+    description = None if raw.lower() in SKIP_TEXTS else raw
+    await state.update_data(gift_description=description)
+    await state.set_state(AdminGiftState.enter_file)
+    await message.answer(
+        "📎 <b>Sovg'a fayli</b>\n\nDocument (PDF/Word), video, rasm yoki audio yuboring:"
+    )
+
+
+@router.message(StateFilter(AdminGiftState.enter_file), IsBotAdminFilter(ADMINS))
+async def admin_gift_enter_file(message: types.Message, state: FSMContext):
+    file_id, file_type = _extract_gift_file(message)
+    if not file_id:
+        await message.answer("❌ Document, video, rasm yoki audio yuboring.")
+        return
+    data = await state.get_data()
+    await state.clear()
+
+    gift = await db.add_gift(
+        title=data["gift_title"],
+        description=data.get("gift_description"),
+        file_id=file_id,
+        file_type=file_type,
+    )
+    if not gift:
+        await message.answer("❌ Sovg'a yaratishda xatolik.")
+        return
+
+    await message.answer(
+        f"✅ <b>Sovg'a yaratildi!</b>\n\n{_gift_detail_text(gift)}",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="🎁 Sovg'alar ro'yxati",
+                callback_data=AdminMenuCallback(section="gifts").pack(),
+                style=ButtonStyle.PRIMARY,
+            )
+        ]]),
+    )
+
+
+# ── COURSE GIFT TOGGLE & ATTACH ────────────────────────────────────────────────
+
+@router.callback_query(AdminCourseGiftToggleCallback.filter(), IsBotAdminFilter(ADMINS))
+async def admin_course_gift_toggle(call: types.CallbackQuery, callback_data: AdminCourseGiftToggleCallback):
+    course = await db.select_course(callback_data.course_id)
+    if not course:
+        await call.answer("Kurs topilmadi.", show_alert=True)
+        return
+    course = await db.set_course_gift_enabled(callback_data.course_id, not course.get("gift_enabled", False))
+    status = "✅ yoqildi" if course["gift_enabled"] else "🚫 o'chirildi"
+    await call.answer(f"Sovg'a yuborish {status}.")
+    text = admin_course_detail_text(course)
+    markup = admin_course_detail_keyboard(course)
+    try:
+        await call.message.edit_text(text, reply_markup=markup)
+    except TelegramBadRequest:
+        pass
+
+
+def _course_gift_attach_text(course: dict) -> str:
+    return (
+        f"🎁 <b>SOVG'ALARNI BIRIKTIRISH</b>\n"
+        f"📘 Kurs: <b>{html.quote(course['name'])}</b>\n\n"
+        "Biriktirish/ajratish uchun sovg'ani bosing:"
+    )
+
+
+def _course_gift_attach_keyboard(course_id: int, gifts_with_flag: list) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    for g in gifts_with_flag:
+        mark = "✅" if g["is_attached"] else "⬜"
+        rows.append([
+            InlineKeyboardButton(
+                text=f"{mark} {g['title']}",
+                callback_data=AdminCourseGiftAttachCallback(course_id=course_id, gift_id=g["id"]).pack(),
+                style=ButtonStyle.PRIMARY,
+            )
+        ])
+    if not gifts_with_flag:
+        rows.append([
+            InlineKeyboardButton(
+                text="🎁 Sovg'alar kutubxonasi bo'sh",
+                callback_data=AdminMenuCallback(section="gifts").pack(),
+                style=ButtonStyle.SUCCESS,
+            )
+        ])
+    rows.append([
+        InlineKeyboardButton(
+            text="↩️ Kurs",
+            callback_data=AdminCourseViewCallback(course_id=course_id, page=1).pack(),
+            style=ButtonStyle.PRIMARY,
+        )
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _render_course_gift_attach(call: types.CallbackQuery, course_id: int) -> None:
+    course = await db.select_course(course_id)
+    if not course:
+        await call.answer("Kurs topilmadi.", show_alert=True)
+        return
+    gifts_with_flag = await db.list_all_gifts_with_attachment(course_id)
+    text = _course_gift_attach_text(course)
+    markup = _course_gift_attach_keyboard(course_id, gifts_with_flag)
+    try:
+        await call.message.edit_text(text, reply_markup=markup)
+    except TelegramBadRequest:
+        if call.message.photo:
+            await call.message.delete()
+            await call.message.answer(text, reply_markup=markup)
+
+
+@router.callback_query(AdminCourseGiftMenuCallback.filter(), IsBotAdminFilter(ADMINS))
+async def admin_course_gift_menu(call: types.CallbackQuery, callback_data: AdminCourseGiftMenuCallback):
+    await call.answer()
+    await _render_course_gift_attach(call, callback_data.course_id)
+
+
+@router.callback_query(AdminCourseGiftAttachCallback.filter(), IsBotAdminFilter(ADMINS))
+async def admin_course_gift_attach_toggle(call: types.CallbackQuery, callback_data: AdminCourseGiftAttachCallback):
+    attached = await db.toggle_course_gift_attachment(callback_data.course_id, callback_data.gift_id)
+    await call.answer("✅ Biriktirildi." if attached else "➖ Ajratildi.")
+    await _render_course_gift_attach(call, callback_data.course_id)
+
+
+def _gift_course_attach_text(g: dict) -> str:
+    return (
+        f"📚 <b>KURSLARGA BIRIKTIRISH</b>\n"
+        f"🎁 Sovg'a: <b>{html.quote(g['title'])}</b>\n\n"
+        "Biriktirish/ajratish uchun kursni bosing:"
+    )
+
+
+def _gift_course_attach_keyboard(gift_id: int, courses_with_flag: list) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    for c in courses_with_flag:
+        mark = "✅" if c["is_attached"] else "⬜"
+        rows.append([
+            InlineKeyboardButton(
+                text=f"{mark} {c['name']}",
+                callback_data=AdminGiftCourseAttachCallback(gift_id=gift_id, course_id=c["id"]).pack(),
+                style=ButtonStyle.PRIMARY,
+            )
+        ])
+    if not courses_with_flag:
+        rows.append([
+            InlineKeyboardButton(
+                text="📚 Aktiv kurslar yo'q",
+                callback_data=AdminMenuCallback(section="courses").pack(),
+                style=ButtonStyle.SUCCESS,
+            )
+        ])
+    rows.append([
+        InlineKeyboardButton(
+            text="↩️ Sovg'a",
+            callback_data=AdminGiftCallback(action="view", gift_id=gift_id).pack(),
+            style=ButtonStyle.PRIMARY,
+        )
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _render_gift_course_attach(call: types.CallbackQuery, gift_id: int) -> None:
+    g = await db.get_gift(gift_id)
+    if not g:
+        await call.answer("Sovg'a topilmadi.", show_alert=True)
+        return
+    courses_with_flag = await db.list_all_courses_with_gift_attachment(gift_id)
+    text = _gift_course_attach_text(g)
+    markup = _gift_course_attach_keyboard(gift_id, courses_with_flag)
+    try:
+        await call.message.edit_text(text, reply_markup=markup)
+    except TelegramBadRequest:
+        if call.message.photo:
+            await call.message.delete()
+            await call.message.answer(text, reply_markup=markup)
+
+
+@router.callback_query(AdminGiftCourseMenuCallback.filter(), IsBotAdminFilter(ADMINS))
+async def admin_gift_course_menu(call: types.CallbackQuery, callback_data: AdminGiftCourseMenuCallback):
+    await call.answer()
+    await _render_gift_course_attach(call, callback_data.gift_id)
+
+
+@router.callback_query(AdminGiftCourseAttachCallback.filter(), IsBotAdminFilter(ADMINS))
+async def admin_gift_course_attach_toggle(call: types.CallbackQuery, callback_data: AdminGiftCourseAttachCallback):
+    attached = await db.toggle_course_gift_attachment(callback_data.course_id, callback_data.gift_id)
+    await call.answer("✅ Biriktirildi." if attached else "➖ Ajratildi.")
+    await _render_gift_course_attach(call, callback_data.gift_id)

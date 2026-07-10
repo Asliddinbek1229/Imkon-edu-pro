@@ -15,6 +15,7 @@ from handlers.users.purchases.main import MyPurchaseDetailCallback, MyPurchasesP
 from loader import bot, db
 from states import CouponState
 from utils.misc.api.course_payment import check_order_status, create_course_payment
+from utils.misc.gifts import deliver_course_gifts
 from utils.payments.registry import MANUAL_METHOD
 
 router = Router()
@@ -467,10 +468,13 @@ async def catalog_free_join(call: types.CallbackQuery, callback_data: CatalogAct
         await call.answer("Bepul kirish hozir mavjud emas.", show_alert=True)
         return
 
+    already_had = await db.has_active_purchase_for_course(call.from_user.id, course["id"], purchase_type="free")
     purchase = await db.create_free_purchase(call.from_user.id, course["id"])
     if not purchase:
         await call.answer("Avval ro'yxatdan o'ting: /start", show_alert=True)
         return
+    if not already_had:
+        await deliver_course_gifts(call.from_user.id, course["id"])
 
     access_link = purchase["invite_link"] or course["free_telegram_link"]
     text = (
@@ -749,6 +753,7 @@ async def catalog_buy(call: types.CallbackQuery, callback_data: CatalogActionCal
                         invite_link=order_data.get("course_link") or None,
                     )
                     if approved:
+                        await deliver_course_gifts(call.from_user.id, course["id"])
                         access_link = approved.get("invite_link") or approved.get("course_telegram_link")
                         await call.answer("To'lovingiz allaqachon tasdiqlangan!", show_alert=True)
                         text = (
@@ -776,10 +781,13 @@ async def catalog_buy(call: types.CallbackQuery, callback_data: CatalogActionCal
     await db.cancel_pending_purchases_for_course(call.from_user.id, callback_data.course_id)
 
     if course["price"] <= 0:
+        already_had = await db.has_active_purchase_for_course(call.from_user.id, course["id"])
         purchase = await db.create_pending_purchase(call.from_user.id, course["id"])
         if not purchase:
             await call.answer("Avval ro'yxatdan o'ting: /start", show_alert=True)
             return
+        if not already_had:
+            await deliver_course_gifts(call.from_user.id, course["id"])
         await call.answer("Kurs biriktirildi.")
         text = (
             "✅ <b>Kurs sizga biriktirildi.</b>\n\n"

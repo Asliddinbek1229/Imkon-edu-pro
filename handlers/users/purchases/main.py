@@ -12,6 +12,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from handlers.users.payment.main import NextInstallmentCallback
 from loader import db
 from utils.misc.api.course_payment import check_order_status, create_course_payment
+from utils.misc.gifts import deliver_course_gifts
 
 router = Router()
 
@@ -389,10 +390,12 @@ async def sync_pending_click_purchases(telegram_id: int) -> None:
         order_data = await check_order_status(row["click_order_id"])
         if order_data and order_data.get("paid"):
             invite_link = order_data.get("course_link") or None
-            await db.approve_click_purchase(
+            approved = await db.approve_click_purchase(
                 click_order_id=row["click_order_id"],
                 invite_link=invite_link,
             )
+            if approved:
+                await deliver_course_gifts(telegram_id, approved["course_id"])
 
 
 async def render_purchases(message: types.Message, page: int = 1) -> None:
@@ -449,6 +452,7 @@ async def render_purchase_detail(
             )
             if updated:
                 purchase = updated
+                await deliver_course_gifts(call.from_user.id, purchase["course_id"])
 
     plan = None
     payments = None
@@ -510,10 +514,13 @@ async def my_purchase_retry(call: types.CallbackQuery, callback_data: MyPurchase
     await state.clear()
 
     if course["price"] <= 0:
+        already_had = await db.select_active_purchase_for_course(old_purchase["user_id"], course["id"])
         new_purchase = await db.create_pending_purchase(call.from_user.id, course["id"])
         if not new_purchase:
             await call.answer("Kurs topilmadi.", show_alert=True)
             return
+        if not already_had:
+            await deliver_course_gifts(call.from_user.id, course["id"])
         await call.answer("Kurs sizga biriktirildi.")
         await render_purchase_detail(call, purchase_id=new_purchase["id"], page=callback_data.page, answer=False)
         return
@@ -543,6 +550,7 @@ async def my_purchase_retry(call: types.CallbackQuery, callback_data: MyPurchase
                 invite_link=order_data.get("course_link") or None,
             )
             if approved:
+                await deliver_course_gifts(call.from_user.id, approved["course_id"])
                 await call.answer("To'lovingiz allaqachon tasdiqlangan!", show_alert=True)
                 await render_purchase_detail(call, purchase_id=approved["id"], page=callback_data.page, answer=False)
                 return

@@ -1,3 +1,4 @@
+import logging
 import time
 
 from aiogram.dispatcher.middlewares.base import BaseMiddleware
@@ -13,6 +14,14 @@ class ThrottlingMiddleware(BaseMiddleware):
     async def __call__(self, handler, event: Message, data):
         user_id = event.from_user.id
         current_time = time.time()
+
+        fsm_state = data.get("state")
+        current_fsm_state = await fsm_state.get_state() if fsm_state else None
+        logging.info(
+            "DEBUG-PROBE user=%s content_type=%s fsm_state=%s has_video=%s has_animation=%s has_document=%s",
+            user_id, event.content_type, current_fsm_state,
+            bool(event.video), bool(event.animation), bool(event.document),
+        )
 
         # Ushbu foydalanuvchining so'nggi so'rovi bo'yicha yozuv mavjudligini tekshirish
         last_request_time = self.user_timeouts.get(user_id, 0)

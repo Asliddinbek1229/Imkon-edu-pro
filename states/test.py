@@ -77,3 +77,12 @@ class AdminCouponState(StatesGroup):
     edit_max_uses = State()
     edit_expires = State()
     edit_course = State()
+
+
+class AdminGiftState(StatesGroup):
+    enter_title = State()
+    enter_description = State()
+    enter_file = State()
+    edit_title = State()
+    edit_description = State()
+    edit_file = State()

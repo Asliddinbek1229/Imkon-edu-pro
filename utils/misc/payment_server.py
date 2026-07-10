@@ -7,6 +7,7 @@ from aiogram import html
 
 from data.config import BOT_PAYMENT_SERVER_SECRET
 from loader import bot, db
+from utils.misc.gifts import deliver_course_gifts
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,8 @@ async def _notify_regular_approved(purchase) -> None:
         )
     except Exception as exc:
         logger.warning("User notification failed tg_id=%s: %s", purchase.get("telegram_id"), exc)
+
+    await deliver_course_gifts(purchase["telegram_id"], purchase["course_id"])
 
 
 async def _notify_installment_approved(detail) -> None:
@@ -101,6 +104,9 @@ async def _notify_installment_approved(detail) -> None:
         await bot.send_message(chat_id=detail["telegram_id"], text=text, reply_markup=markup)
     except Exception as exc:
         logger.warning("Installment notification failed tg_id=%s: %s", detail.get("telegram_id"), exc)
+
+    if is_first:
+        await deliver_course_gifts(detail["telegram_id"], detail["course_id"])
 
 
 async def _notify_early_repayment_approved(plan) -> None:
