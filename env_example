@@ -10,7 +10,19 @@ DB_HOST=localhost
 
 
 # CLICK to'lov (imkon-edu-web API)
-# Production serveringiz URL manzili
+#
+#   PRO BOT (.env)                SAYT (.env)
+#   BOT_TOKEN                 ==  BOT_PRO_BOT_TOKEN
+#   COURSE_INTEGRATION_KEY    ==  BOT_PRO_INTEGRATION_KEY
+#   BOT_PAYMENT_SERVER_SECRET ==  BOT_PRO_PAYMENT_SECRET
+#   BOT_PAYMENT_SERVER_PORT   ->  saytda BOT_PRO_API_BASE_URL=http://127.0.0.1:<port>
+#
+# Sayt API manzili. Oxiri `/api/v1` bo'lishi SHART (`/api` emas — 404 qaytadi).
+# PRODUCTION: COURSE_PAYMENT_API_BASE=https://imkon-edu.uz/api/v1
 COURSE_PAYMENT_API_BASE=https://your-domain.uz/api/v1
 # imkon-edu-web BOT_PRO_INTEGRATION_KEY bilan bir xil bo'lishi kerak
 COURSE_INTEGRATION_KEY=your-secret-integration-key
+# To'lov tasdig'ini qabul qiladigan ichki server (standart port 8001).
+BOT_PAYMENT_SERVER_PORT=8001
+# imkon-edu-web BOT_PRO_PAYMENT_SECRET bilan bir xil bo'lishi kerak
+BOT_PAYMENT_SERVER_SECRET=your-payment-server-secret

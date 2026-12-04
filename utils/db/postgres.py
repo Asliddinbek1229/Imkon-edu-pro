@@ -2024,6 +2024,20 @@ class Database:
         )
         return row is not None
 
+    async def is_click_order_approved(self, click_order_id: int) -> bool:
+        """Shu buyurtma raqami bo'yicha xarid (yoki bo'lib to'lash qismi) tasdiqlanganmi."""
+        return bool(await self.execute(
+            """
+            SELECT EXISTS (SELECT 1 FROM purchases WHERE click_order_id = $1 AND status = 'approved')
+                OR EXISTS (SELECT 1 FROM installment_payments WHERE click_order_id = $1 AND status = 'paid');
+            """,
+            click_order_id, fetchval=True,
+        ))
+
+    async def release_webhook_event(self, event_key: str) -> None:
+        """Ishlov berish xato bilan tugadi — keyingi urinish qayta ishlasin."""
+        await self.execute("DELETE FROM webhook_events WHERE event_key = $1;", event_key, execute=True)
+
     # ─── DB indekslari ────────────────────────────────────────────────────────
 
     async def ensure_db_indexes(self) -> None:

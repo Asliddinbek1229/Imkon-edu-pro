@@ -78,7 +78,7 @@ async def pay_next_installment(
     payment_no = next_payment["payment_number"]
     markup = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
-            text="💳 CLICK orqali to'lash",
+            text="💳 Onlayn to'lash",
             url=result["payment_url"],
             style=ButtonStyle.SUCCESS,
         )],
@@ -87,7 +87,7 @@ async def pay_next_installment(
         f"📅 <b>MUDDATLI TO'LOV — {payment_no}/{total}</b>\n\n"
         f"📚 Kurs: <b>{html.quote(detail['course_name'])}</b>\n"
         f"💰 To'lanadigan summa: <b>{format_price(next_payment['amount'])}</b>\n\n"
-        "Pastdagi tugma orqali CLICK to'lovini amalga oshiring.\n"
+        "Pastdagi tugma orqali to'lovni amalga oshiring.\n"
         "To'lov tasdiqlanishi bilan avtomatik xabar olasiz.",
         reply_markup=markup,
     )

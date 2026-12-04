@@ -9,7 +9,7 @@ from .base import PaymentMethodInfo
 # ichida o'zgarishsiz qoladi (talab: CLICK logikasi 100% saqlanadi).
 CLICK_METHOD = PaymentMethodInfo(
     code="click",
-    label="💳 CLICK orqali to'lash",
+    label="💳 Onlayn to'lash",
     action="pay_full",
     style=ButtonStyle.SUCCESS,
 )

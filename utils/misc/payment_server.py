@@ -161,6 +161,23 @@ async def handle_purchase_confirm(request: web.Request) -> web.Response:
         logger.info("Takroriy webhook e'tiborsiz qoldirildi: %s", event_key)
         return web.json_response({"success": True, "note": "already_processed"})
 
+    response = None
+    try:
+        response = await _process_confirmation(click_order_id, invite_link)
+    finally:
+        # Muvaffaqiyatsiz tugagan hodisa «qayta ishlangan» bo'lib qolmasin —
+        # aks holda sayt qayta yuborganda to'langan kurs ochilmasdan qolardi.
+        if response is None or not response[1].get("success"):
+            try:
+                await db.release_webhook_event(event_key)
+            except Exception:
+                logger.exception("Webhook hodisasi bo'shatilmadi: %s", event_key)
+    status, body = response
+    return web.json_response(body, status=status)
+
+
+async def _process_confirmation(click_order_id: int, invite_link: str | None) -> tuple[int, dict]:
+    """To'lovni tasdiqlaydi. `(HTTP holat, javob)`."""
     # 1. Oddiy to'lovni tekshirish
     try:
         purchase = await db.approve_click_purchase(
@@ -169,12 +186,12 @@ async def handle_purchase_confirm(request: web.Request) -> web.Response:
         )
     except Exception as exc:
         logger.error("approve_click_purchase error: %s | click_order_id=%s", exc, click_order_id)
-        return web.json_response({"error": "DB error"}, status=500)
+        return 500, {"error": "DB error"}
 
     if purchase:
         logger.info("Purchase approved | purchase_id=%s | click_order_id=%s", purchase["id"], click_order_id)
         await _notify_regular_approved(purchase)
-        return web.json_response({"success": True, "purchase_id": purchase["id"]})
+        return 200, {"success": True, "purchase_id": purchase["id"]}
 
     # 2. Muddatidan oldin to'lash (2+ pending bir xil click_order_id)
     try:
@@ -184,7 +201,7 @@ async def handle_purchase_confirm(request: web.Request) -> web.Response:
         )
     except Exception as exc:
         logger.error("approve_early_repayment error: %s | click_order_id=%s", exc, click_order_id)
-        return web.json_response({"error": "DB error"}, status=500)
+        return 500, {"error": "DB error"}
 
     if plan:
         logger.info(
@@ -192,7 +209,7 @@ async def handle_purchase_confirm(request: web.Request) -> web.Response:
             plan["id"], click_order_id,
         )
         await _notify_early_repayment_approved(plan)
-        return web.json_response({"success": True, "plan_id": plan["id"]})
+        return 200, {"success": True, "plan_id": plan["id"]}
 
     # 3. Oddiy bo'lib to'lash (bitta installment payment)
     try:
@@ -202,7 +219,7 @@ async def handle_purchase_confirm(request: web.Request) -> web.Response:
         )
     except Exception as exc:
         logger.error("approve_installment_by_click error: %s | click_order_id=%s", exc, click_order_id)
-        return web.json_response({"error": "DB error"}, status=500)
+        return 500, {"error": "DB error"}
 
     if detail:
         logger.info(
@@ -210,10 +227,14 @@ async def handle_purchase_confirm(request: web.Request) -> web.Response:
             detail["id"], click_order_id,
         )
         await _notify_installment_approved(detail)
-        return web.json_response({"success": True, "installment_payment_id": detail["id"]})
+        return 200, {"success": True, "installment_payment_id": detail["id"]}
+
+    # Bot holatni o'zi so'rab, webhookdan oldin tasdiqlagan bo'lishi mumkin.
+    if await db.is_click_order_approved(click_order_id):
+        return 200, {"success": True, "note": "already_approved"}
 
     logger.warning("Pending purchase topilmadi | click_order_id=%s", click_order_id)
-    return web.json_response({"success": False, "note": "No pending purchase found"})
+    return 200, {"success": False, "note": "No pending purchase found"}
 
 
 async def handle_healthcheck(request: web.Request) -> web.Response:

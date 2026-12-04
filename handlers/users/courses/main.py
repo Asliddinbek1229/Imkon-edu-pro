@@ -594,7 +594,7 @@ def _method_keyboard(
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton(
-                text="💳 CLICK orqali to'lash",
+                text="💳 Onlayn to'lash",
                 callback_data=BuyFlowCallback(
                     action=click_action, course_id=course_id, coupon_id=coupon_id, page=page
                 ).pack(),
@@ -1057,7 +1057,7 @@ async def buy_pay_full(call: types.CallbackQuery, callback_data: BuyFlowCallback
     await state.clear()
 
     markup = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="💳 CLICK orqali to'lash", url=result["payment_url"])],
+        [InlineKeyboardButton(text="💳 Onlayn to'lash", url=result["payment_url"])],
         [InlineKeyboardButton(
             text="❌ Bekor qilish",
             callback_data=CatalogPageCallback(page=page).pack(),
@@ -1068,7 +1068,7 @@ async def buy_pay_full(call: types.CallbackQuery, callback_data: BuyFlowCallback
         chat_id=call.message.chat.id,
         message_id=msg_id,
         text=(
-            "💳 <b>CLICK orqali to'lov</b>\n\n"
+            "💳 <b>Onlayn to'lov</b>\n\n"
             f"📚 Kurs: <b>{html.quote(course['name'])}</b>\n"
             f"💰 Summa: <b>{format_price(discounted)}</b>\n\n"
             "Pastdagi tugmani bosib to'lovni amalga oshiring.\n"
@@ -1131,7 +1131,7 @@ async def buy_pay_installment(call: types.CallbackQuery, callback_data: BuyFlowC
     await db.set_installment_click_order(first_payment["id"], result["order_id"])
 
     markup = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="💳 CLICK orqali to'lash", url=result["payment_url"])],
+        [InlineKeyboardButton(text="💳 Onlayn to'lash", url=result["payment_url"])],
     ])
     await bot.edit_message_text(
         chat_id=call.message.chat.id,
@@ -1141,7 +1141,7 @@ async def buy_pay_installment(call: types.CallbackQuery, callback_data: BuyFlowC
             f"📚 Kurs: <b>{html.quote(course['name'])}</b>\n"
             f"💰 1-to'lov summasi: <b>{format_price(first_payment['amount'])}</b>\n"
             f"💰 Jami kurs narxi: <b>{format_price(discounted)}</b>\n\n"
-            "Pastdagi tugma orqali birinchi to'lovni CLICK orqali amalga oshiring.\n"
+            "Pastdagi tugma orqali birinchi to'lovni amalga oshiring.\n"
             "✅ Birinchi to'lov tasdiqlanishi bilan kursga kirish huquqi beriladi."
         ),
         reply_markup=markup,
@@ -1163,7 +1163,7 @@ async def buy_pay_manual(call: types.CallbackQuery, callback_data: BuyFlowCallba
 
     await call.answer()
     if not await db.is_manual_payment_enabled():
-        await call.answer("Qo'lda to'lash hozircha o'chirilgan. CLICK orqali to'lang.", show_alert=True)
+        await call.answer("Qo'lda to'lash hozircha o'chirilgan. Onlayn to'lang.", show_alert=True)
         return
 
     data = await state.get_data()

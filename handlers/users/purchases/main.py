@@ -298,7 +298,7 @@ def purchase_detail_text(purchase, plan=None, payments=None) -> str:
     elif purchase["status"] == "pending":
         lines.append("")
         if purchase.get("click_order_id"):
-            lines.append("⏳ <b>CLICK to'lov kutilmoqda.</b>\nTo'lov tasdiqlangach kurs linki avtomatik yuboriladi.")
+            lines.append("⏳ <b>Onlayn to'lov kutilmoqda.</b>\nTo'lov tasdiqlangach kurs linki avtomatik yuboriladi.")
         else:
             lines.append("⏳ <b>To'lov tekshirilmoqda.</b>\nAdmin tasdiqlagach kurs linki avtomatik ko'rinadi.")
     elif purchase["status"] == "rejected":
@@ -577,7 +577,7 @@ async def my_purchase_retry(call: types.CallbackQuery, callback_data: MyPurchase
 
     payment_url = result["payment_url"]
     text = (
-        "💳 <b>CLICK orqali to'lov</b>\n\n"
+        "💳 <b>Onlayn to'lov</b>\n\n"
         f"📚 Kurs: <b>{html.quote(course['name'])}</b>\n"
         f"💰 Summa: <b>{format_price(course['price'])}</b>\n\n"
         "Pastdagi tugmani bosib to'lovni amalga oshiring.\n"
@@ -585,7 +585,7 @@ async def my_purchase_retry(call: types.CallbackQuery, callback_data: MyPurchase
     )
     markup = InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="💳 CLICK orqali to'lash", url=payment_url)],
+            [InlineKeyboardButton(text="💳 Onlayn to'lash", url=payment_url)],
             [
                 InlineKeyboardButton(
                     text="❌ Bekor qilish",
@@ -662,7 +662,7 @@ async def early_repayment_handler(
         "To'lov tasdiqlangach, barcha qarz avtomatik yopiladi."
     )
     markup = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="💳 CLICK orqali to'lash", url=payment_url)],
+        [InlineKeyboardButton(text="💳 Onlayn to'lash", url=payment_url)],
         [InlineKeyboardButton(
             text="↩️ Orqaga",
             callback_data=MyPurchaseDetailCallback(purchase_id=purchase_id, page=1).pack(),
